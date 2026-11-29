@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IstiN/fa_network/internal/model"
@@ -156,4 +158,90 @@ func (s *Server) deviceChannel(ctx context.Context, networkID, idOrName string) 
 		return nil, err
 	}
 	return s.st.ChannelByName(ctx, networkID, idOrName)
+}
+
+// deviceMailbox holds a device's unacked mail for redelivery in seq
+// order (contract AC5: kill upstream, send, restore — nothing lost).
+// In-memory by design for now: durable mail already lives in the
+// per-channel envelope store; this buffer only covers the redelivery
+// window of a reconnecting connector on the same process.
+type deviceMailbox struct {
+	mu      sync.Mutex
+	pending []deviceFrame
+	// shed, when set, observes every oldest-frame drop (cap overflow):
+	// identity metadata only — a silent shed is indistinguishable from
+	// an acked frame in post-incident log forensics.
+	shed func(deviceFrame)
+}
+
+// Enqueue holds one mail frame for (re)delivery.
+func (m *deviceMailbox) Enqueue(f deviceFrame) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.pending) >= deviceMailboxCap {
+		dropped := m.pending[0]
+		m.pending = m.pending[1:] // shed oldest under abuse
+		if m.shed != nil {
+			m.shed(dropped)
+		}
+	}
+	m.pending = append(m.pending, f)
+}
+
+// Ack drops the frame whose msgId == refID (acked after local write).
+func (m *deviceMailbox) Ack(refID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, f := range m.pending {
+		if f.MsgID == refID {
+			m.pending = append(m.pending[:i], m.pending[i+1:]...)
+			return
+		}
+	}
+}
+
+// Redeliver returns unacked mail in seq order (older first).
+func (m *deviceMailbox) Redeliver() []deviceFrame {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]deviceFrame, len(m.pending))
+	copy(out, m.pending)
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].Seq < out[j-1].Seq; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
+// deviceMailboxes is the per-device mailbox set.
+type deviceMailboxes struct {
+	mu   sync.Mutex
+	byID map[string]*deviceMailbox
+}
+
+func newDeviceMailboxes() *deviceMailboxes {
+	return &deviceMailboxes{byID: map[string]*deviceMailbox{}}
+}
+
+// Drop forgets a device's mailbox (revocation).
+func (m *deviceMailboxes) Drop(deviceID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.byID, deviceID)
+}
+
+func (m *deviceMailboxes) of(deviceID string) *deviceMailbox {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	box, ok := m.byID[deviceID]
+	if !ok {
+		box = &deviceMailbox{}
+		box.shed = func(dropped deviceFrame) {
+			log.Printf("device-mail-shed dev=%s msgId=%s from=%s (mailbox full, oldest dropped)",
+				deviceID, dropped.MsgID, dropped.From)
+		}
+		m.byID[deviceID] = box
+	}
+	return box
 }

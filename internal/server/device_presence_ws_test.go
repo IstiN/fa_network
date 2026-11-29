@@ -1,9 +1,15 @@
 package server
 
 import (
+	"bytes"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/IstiN/fa_network/internal/model"
 	"github.com/coder/websocket"
@@ -375,4 +381,85 @@ func TestRosterPatchNoopAndRetryAfter(t *testing.T) {
 	if ra := rec.Header().Get("Retry-After"); ra == "" {
 		t.Fatal("429 without Retry-After header")
 	}
+}
+
+// TestDeviceMailObservability (post-incident §1–§4): the push log
+// distinguishes handed-to-socket (mode=pushed) from offline-queued
+// (mode=boxed); the resume line counts unacked backlog; a shed is
+// logged instead of staying silent.
+func TestDeviceMailObservability(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.authedToken("alice", "Alice")
+	dev := enrollDevice(t, env, jwt, "macbook")
+	box := env.srv.deviceMail.of(dev.DeviceID)
+
+	// Capture the server's log stream for the assertions below.
+	var logBuf lockedBuffer
+	prev := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	logs := func() string { return logBuf.String() }
+
+	// mode=boxed: no socket yet — enqueue-only.
+	env.srv.pushMailFrame(dev.DeviceID, nil, deviceFrame{V: 1, Kind: "mail", MsgID: "obs-1", Seq: 1, Channel: "dm:x", Ciphertext: "ct"})
+	if logged := logs(); !strings.Contains(logged, "device-mail dev="+dev.DeviceID) || !strings.Contains(logged, "mode=boxed") {
+		t.Fatalf("boxed mode not logged: %q", logged)
+	}
+
+	// mode=pushed: live socket receives; the same hello also resumes the
+	// boxed backlog (obs-1) — both log lines on one reconnect.
+	dc := dialDeviceWS(t, env, dev.DeviceToken)
+	live := env.srv.deviceConns.OfDevice(dev.DeviceID)
+	env.srv.pushMailFrame(dev.DeviceID, live, deviceFrame{V: 1, Kind: "mail", MsgID: "obs-2", Seq: 2, Channel: "dm:x", Ciphertext: "ct"})
+	dc.hello(dev.DeviceID, 1)
+	if f := dc.next("mail"); f.MsgID != "obs-2" && f.MsgID != "obs-1" {
+		t.Fatalf("got %q, want obs-1/obs-2", f.MsgID)
+	}
+	if !waitForLog(logs, "mode=pushed") {
+		t.Fatal("pushed mode not logged")
+	}
+	// Backlog at hello time: obs-1 (boxed) — obs-2 rides the push line.
+	if !waitForLog(logs, "device-mail-resume dev="+dev.DeviceID+" n=") {
+		t.Fatal("resume line not logged")
+	}
+
+	// shed: overflow past the cap logs the dropped oldest.
+	for i := 0; i <= 512; i++ {
+		box.Enqueue(deviceFrame{V: 1, Kind: "mail", MsgID: fmt.Sprintf("obs-fill-%d", i), Seq: int64(2 + i), Channel: "dm:x", Ciphertext: "ct"})
+	}
+	if logged := logs(); !strings.Contains(logged, "device-mail-shed dev="+dev.DeviceID) || !strings.Contains(logged, "obs-fill-0") {
+		t.Fatal("shed line missing or wrong frame dropped")
+	}
+}
+
+// waitForLog polls the captured stream — the server logs from its own
+// goroutine, so a received frame does not guarantee the line is out.
+func waitForLog(logs func() string, substr string) bool {
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		if strings.Contains(logs(), substr) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// lockedBuffer is a minimal concurrency-safe log sink.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

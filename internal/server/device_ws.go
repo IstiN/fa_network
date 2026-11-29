@@ -198,80 +198,6 @@ func (r *DeviceRegistry) Kick(deviceID string) {
 	}
 }
 
-// deviceMailbox holds a device's unacked mail for redelivery in seq
-// order (contract AC5: kill upstream, send, restore — nothing lost).
-// In-memory by design for now: durable mail already lives in the
-// per-channel envelope store; this buffer only covers the redelivery
-// window of a reconnecting connector on the same process.
-type deviceMailbox struct {
-	mu      sync.Mutex
-	pending []deviceFrame
-}
-
-// Enqueue holds one mail frame for (re)delivery.
-func (m *deviceMailbox) Enqueue(f deviceFrame) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.pending) >= deviceMailboxCap {
-		m.pending = m.pending[1:] // shed oldest under abuse
-	}
-	m.pending = append(m.pending, f)
-}
-
-// Ack drops the frame whose msgId == refID (acked after local write).
-func (m *deviceMailbox) Ack(refID string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for i, f := range m.pending {
-		if f.MsgID == refID {
-			m.pending = append(m.pending[:i], m.pending[i+1:]...)
-			return
-		}
-	}
-}
-
-// Redeliver returns unacked mail in seq order (older first).
-func (m *deviceMailbox) Redeliver() []deviceFrame {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]deviceFrame, len(m.pending))
-	copy(out, m.pending)
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j].Seq < out[j-1].Seq; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	return out
-}
-
-// deviceMailboxes is the per-device mailbox set.
-type deviceMailboxes struct {
-	mu   sync.Mutex
-	byID map[string]*deviceMailbox
-}
-
-func newDeviceMailboxes() *deviceMailboxes {
-	return &deviceMailboxes{byID: map[string]*deviceMailbox{}}
-}
-
-// Drop forgets a device's mailbox (revocation).
-func (m *deviceMailboxes) Drop(deviceID string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.byID, deviceID)
-}
-
-func (m *deviceMailboxes) of(deviceID string) *deviceMailbox {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	box, ok := m.byID[deviceID]
-	if !ok {
-		box = &deviceMailbox{}
-		m.byID[deviceID] = box
-	}
-	return box
-}
-
 // serveDeviceWS runs the device protocol path of GET /ws after a
 // device-scope ticket redeemed deviceToken. The token is re-resolved:
 // a revocation between ticket mint and upgrade must fail closed.
@@ -360,8 +286,12 @@ func (s *Server) deviceHandshake(ctx context.Context, conn *websocket.Conn, dc *
 		case kindHello:
 			s.deviceSend(dc, deviceFrame{V: 1, Kind: kindHelloOK, MsgID: newToken(), RefID: f.MsgID, TS: s.cfg.Now().UTC().Format(time.RFC3339)})
 			s.deviceRosterSnapshot(dc)
-			for _, mail := range box.Redeliver() {
+			backlog := box.Redeliver()
+			for _, mail := range backlog {
 				s.deviceSend(dc, mail)
+			}
+			if len(backlog) > 0 {
+				log.Printf("device-mail-resume dev=%s n=%d (unacked backlog on reconnect)", dc.device.ID, len(backlog))
 			}
 			return true
 		}
@@ -458,7 +388,11 @@ func (s *Server) pushMailFrame(deviceID string, dc *deviceConn, f deviceFrame) {
 		if strings.HasPrefix(f.Channel, "dm:") {
 			kind = "dm"
 		}
-		log.Printf("device-mail dev=%s msgId=%s from=%s kind=%s", deviceID, f.MsgID, f.From, kind)
+		mode := "boxed" // offline: queued for the resume push only
+		if dc != nil {
+			mode = "pushed" // live socket: handed to the send pump now
+		}
+		log.Printf("device-mail dev=%s msgId=%s from=%s kind=%s mode=%s", deviceID, f.MsgID, f.From, kind, mode)
 	}
 	if dc != nil {
 		s.deviceSend(dc, f)

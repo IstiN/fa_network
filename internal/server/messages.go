@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -118,15 +119,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.sendAllowed(w, r, idn, channel.ID) {
 		return
 	}
-	env := &model.Envelope{
-		ID:        req.ID,
-		ChannelID: channel.ID,
-		SenderID:  idn.member.ID,
-		SenderKey: req.SenderKey,
-		Payload:   req.Payload,
-		Mentions:  model.DedupeMentions(req.Mentions),
-		CreatedAt: s.cfg.Now(),
-	}
+	env := newEnvelope(req, channel, idn, s.cfg.Now())
 	stored, err := s.st.AppendEnvelope(r.Context(), env)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "store error")
@@ -145,6 +138,26 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, model.EnvelopeWireOf(env))
+}
+
+// newEnvelope stamps the wire input into a stored envelope. DM sends
+// are traced identity-only (never ciphertext): pairs with the relay's
+// dm-in trace so a lost-DM report decides which hop dropped it
+// (dm-send seen + no device-mail = server bug; dm-send absent = the
+// send never reached the server).
+func newEnvelope(req envelopeInput, channel *model.Channel, idn *identity, now time.Time) *model.Envelope {
+	if strings.HasPrefix(channel.ID, "dm:") {
+		log.Printf("relay: dm-send channel=%s msg=%s from=%s", channel.ID, req.ID, idn.member.ID)
+	}
+	return &model.Envelope{
+		ID:        req.ID,
+		ChannelID: channel.ID,
+		SenderID:  idn.member.ID,
+		SenderKey: req.SenderKey,
+		Payload:   req.Payload,
+		Mentions:  model.DedupeMentions(req.Mentions),
+		CreatedAt: now,
+	}
 }
 
 // sendAllowed combines the member rate limit and the channel byte cap.
