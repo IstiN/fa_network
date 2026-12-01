@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +85,7 @@ type deviceConn struct {
 	closeConn func()
 	mu        sync.Mutex
 	lastPong  time.Time
+	openedAt  time.Time
 }
 
 // markPong records inbound activity (any frame counts).
@@ -216,6 +219,7 @@ func (s *Server) serveDeviceWS(w http.ResponseWriter, r *http.Request, deviceTok
 		send:      make(chan deviceFrame, 64),
 		done:      make(chan struct{}),
 		closeConn: func() { _ = conn.CloseNow() },
+		openedAt:  s.cfg.Now(),
 		lastPong:  time.Now(),
 	}
 	if s.deviceConns.Add(dc) {
@@ -223,6 +227,7 @@ func (s *Server) serveDeviceWS(w http.ResponseWriter, r *http.Request, deviceTok
 		// the duplicate with a dedicated close code so well-behaved
 		// clients stop dialing (a zombie predecessor is swept by the
 		// ping-ghost timeout; the refused dialer retries after a backoff).
+		dmTrace("socket-close", "-", "dev", device.ID, "code", "4001", "reason", "duplicate-device-connection", "who", "server", "durMs", "0")
 		_ = conn.Close(websocket.StatusCode(CloseDuplicateDevice), "duplicate device connection")
 		return
 	}
@@ -243,6 +248,7 @@ func (s *Server) serveDeviceWS(w http.ResponseWriter, r *http.Request, deviceTok
 	readPumpErr := s.deviceReadPump(ctx, conn, dc, box)
 	dc.closeConn()
 	s.deviceConns.Remove(dc)
+	s.traceSocketClose(dc, readPumpErr)
 	// Machine-state inference on socket loss (§5): a clean close (the
 	// connector sent a close frame) deregisters immediately; an abnormal
 	// drop (network gone, process killed) opens the degraded grace
@@ -291,11 +297,46 @@ func (s *Server) deviceHandshake(ctx context.Context, conn *websocket.Conn, dc *
 				s.deviceSend(dc, mail)
 			}
 			if len(backlog) > 0 {
-				log.Printf("device-mail-resume dev=%s n=%d (unacked backlog on reconnect)", dc.device.ID, len(backlog))
+				ids := make([]string, len(backlog))
+				for i, mail := range backlog {
+					ids[i] = mail.MsgID
+				}
+				dmTrace("dm-resume", ids[0], "dev", dc.device.ID, "n", strconv.Itoa(len(backlog)), "ids", strings.Join(ids, ","))
 			}
 			return true
 		}
 	}
+}
+
+// socketCloseFrame extracts the peer's close frame (status name +
+// reason) from a coder/websocket read error — Read does not surface a
+// matchable *websocket.CloseError, it strings the frame into the error.
+var socketCloseFrame = regexp.MustCompile(`received close frame: status = (\w+) and reason = "([^"]*)"`)
+
+// traceSocketClose logs the terminal read error in dm-trace shape.
+// who=client when the peer ran the close handshake (its status/reason
+// survive in the read error); who=upstream for abnormal drops (EOF,
+// reset, our own CloseNow after a ghost verdict — nothing arrives).
+// The ~5min iPhone close cadence resolves here: an upstream reap
+// carries no close frame, a client-initiated teardown does.
+func (s *Server) traceSocketClose(dc *deviceConn, err error) {
+	dur := strconv.FormatInt(time.Since(dc.openedAt).Milliseconds(), 10)
+	if err != nil && socketCloseFrame != nil {
+		if m := socketCloseFrame.FindStringSubmatch(err.Error()); m != nil {
+			dmTrace("socket-close", "-", "dev", dc.device.ID,
+				"code", m[1], "reason", m[2], "who", "client", "durMs", dur)
+			return
+		}
+	}
+	dmTrace("socket-close", "-", "dev", dc.device.ID, "code", "-",
+		"reason", errorText(err), "who", "upstream", "durMs", dur)
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // deviceRosterSnapshot pushes one roster frame per network of the
@@ -384,15 +425,15 @@ func (s *Server) pushMailFrame(deviceID string, dc *deviceConn, f deviceFrame) {
 	box := s.deviceMail.of(deviceID)
 	box.Enqueue(f)
 	if f.Kind == kindMail {
-		kind := "channel"
 		if strings.HasPrefix(f.Channel, "dm:") {
-			kind = "dm"
+			ev := "dm-box" // offline: queued for the resume push only
+			if dc != nil {
+				ev = "dm-push" // live socket: handed to the send pump now
+			}
+			dmTrace(ev, f.MsgID, "dev", deviceID, "from", f.From, "ch", f.Channel)
+		} else {
+			log.Printf("device-mail dev=%s msgId=%s from=%s kind=channel", deviceID, f.MsgID, f.From)
 		}
-		mode := "boxed" // offline: queued for the resume push only
-		if dc != nil {
-			mode = "pushed" // live socket: handed to the send pump now
-		}
-		log.Printf("device-mail dev=%s msgId=%s from=%s kind=%s mode=%s", deviceID, f.MsgID, f.From, kind, mode)
 	}
 	if dc != nil {
 		s.deviceSend(dc, f)
@@ -416,7 +457,9 @@ func (s *Server) deviceReadPump(ctx context.Context, conn *websocket.Conn, dc *d
 		case kindPing:
 			s.deviceSend(dc, deviceFrame{V: 1, Kind: kindPong, MsgID: newToken(), RefID: f.MsgID, TS: s.cfg.Now().UTC().Format(time.RFC3339)})
 		case kindAck:
-			box.Ack(f.RefID)
+			if acked, ok := box.Ack(f.RefID); ok && strings.HasPrefix(acked.Channel, "dm:") {
+				dmTrace("dm-ack", f.RefID, "dev", dc.device.ID, "ch", acked.Channel)
+			}
 		case kindMail:
 			s.deviceMailRoute(ctx, dc, f)
 		case kindPresence:

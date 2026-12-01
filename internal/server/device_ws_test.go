@@ -107,6 +107,22 @@ func (c *deviceWSClient) nextAny() deviceFrame {
 	return f
 }
 
+// ack sends an application-level ack for one msgId (contract §12).
+func (c *deviceWSClient) ack(msgID string) {
+	c.send(deviceFrame{V: 1, Kind: "ack", RefID: msgID})
+}
+
+// closeClean runs the WebSocket close handshake (client-initiated
+// teardown): the server's read pump surfaces a *websocket.CloseError.
+func (c *deviceWSClient) closeClean() {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = c.conn.Close(websocket.StatusCode(websocket.StatusNormalClosure), "client done")
+	// Drain the server's side so the handshake completes before asserts.
+	_, _, _ = c.conn.Read(ctx)
+}
+
 func (c *deviceWSClient) send(f deviceFrame) {
 	c.t.Helper()
 	raw, err := json.Marshal(f)

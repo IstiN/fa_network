@@ -209,7 +209,7 @@ func (r *Relay) inbound(ctx context.Context, msg *hub.Envelope) {
 		// Identity metadata only, never ciphertext: with this line a
 		// lost-DM report decides server-side (dm-in seen = envelope
 		// reached the relay; absent = upstream loss).
-		log.Printf("relay: dm-in channel=%s msg=%s from=%s", msg.ChannelID, msg.ID, sender)
+		dmTrace("dm-in", msg.ID, "ch", msg.ChannelID, "from", sender)
 	}
 	env := &model.Envelope{
 		ID:         msg.ID,

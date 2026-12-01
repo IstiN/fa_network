@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -134,6 +133,9 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		s.fanoutDeviceMail(channel.NetworkID, env)
 	}
 	if !stored {
+		// id-dedup: a retry (same msgId) relayed nothing — trace so the
+		// line shows the duplicate was seen and counted (dm only).
+		traceDM("dm-dup", env)
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -147,7 +149,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 // send never reached the server).
 func newEnvelope(req envelopeInput, channel *model.Channel, idn *identity, now time.Time) *model.Envelope {
 	if strings.HasPrefix(channel.ID, "dm:") {
-		log.Printf("relay: dm-send channel=%s msg=%s from=%s", channel.ID, req.ID, idn.member.ID)
+		dmTrace("dm-send", req.ID, "ch", channel.ID, "from", idn.member.ID)
 	}
 	return &model.Envelope{
 		ID:        req.ID,
@@ -157,6 +159,14 @@ func newEnvelope(req envelopeInput, channel *model.Channel, idn *identity, now t
 		Payload:   req.Payload,
 		Mentions:  model.DedupeMentions(req.Mentions),
 		CreatedAt: now,
+	}
+}
+
+// traceDM emits one dm-trace line for dm channels only — a no-op for
+// channel mail, whose ack/dup volume carries no forensic value.
+func traceDM(ev string, env *model.Envelope) {
+	if strings.HasPrefix(env.ChannelID, "dm:") {
+		dmTrace(ev, env.ID, "ch", env.ChannelID, "from", env.SenderID)
 	}
 }
 

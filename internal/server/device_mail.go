@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -188,16 +187,19 @@ func (m *deviceMailbox) Enqueue(f deviceFrame) {
 	m.pending = append(m.pending, f)
 }
 
-// Ack drops the frame whose msgId == refID (acked after local write).
-func (m *deviceMailbox) Ack(refID string) {
+// Ack drops the frame whose msgId == refID (acked after local write)
+// and returns it — the caller traces dm acks from the removed frame
+// (channel-mail acks stay untraced: high-frequency, no forensic value).
+func (m *deviceMailbox) Ack(refID string) (deviceFrame, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, f := range m.pending {
 		if f.MsgID == refID {
 			m.pending = append(m.pending[:i], m.pending[i+1:]...)
-			return
+			return f, true
 		}
 	}
+	return deviceFrame{}, false
 }
 
 // Redeliver returns unacked mail in seq order (older first).
@@ -238,8 +240,7 @@ func (m *deviceMailboxes) of(deviceID string) *deviceMailbox {
 	if !ok {
 		box = &deviceMailbox{}
 		box.shed = func(dropped deviceFrame) {
-			log.Printf("device-mail-shed dev=%s msgId=%s from=%s (mailbox full, oldest dropped)",
-				deviceID, dropped.MsgID, dropped.From)
+			dmTrace("dm-shed", dropped.MsgID, "dev", deviceID, "from", dropped.From)
 		}
 		m.byID[deviceID] = box
 	}

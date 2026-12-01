@@ -402,8 +402,8 @@ func TestDeviceMailObservability(t *testing.T) {
 
 	// mode=boxed: no socket yet — enqueue-only.
 	env.srv.pushMailFrame(dev.DeviceID, nil, deviceFrame{V: 1, Kind: "mail", MsgID: "obs-1", Seq: 1, Channel: "dm:x", Ciphertext: "ct"})
-	if logged := logs(); !strings.Contains(logged, "device-mail dev="+dev.DeviceID) || !strings.Contains(logged, "mode=boxed") {
-		t.Fatalf("boxed mode not logged: %q", logged)
+	if logged := logs(); !strings.Contains(logged, "ev=dm-box") || !strings.Contains(logged, "dev="+dev.DeviceID) {
+		t.Fatalf("dm-box trace missing: %q", logged)
 	}
 
 	// mode=pushed: live socket receives; the same hello also resumes the
@@ -415,21 +415,44 @@ func TestDeviceMailObservability(t *testing.T) {
 	if f := dc.next("mail"); f.MsgID != "obs-2" && f.MsgID != "obs-1" {
 		t.Fatalf("got %q, want obs-1/obs-2", f.MsgID)
 	}
-	if !waitForLog(logs, "mode=pushed") {
-		t.Fatal("pushed mode not logged")
+	if !waitForLog(logs, "ev=dm-push") {
+		t.Fatal("dm-push trace not logged")
 	}
-	// Backlog at hello time: obs-1 (boxed) — obs-2 rides the push line.
-	if !waitForLog(logs, "device-mail-resume dev="+dev.DeviceID+" n=") {
-		t.Fatal("resume line not logged")
+	// Backlog at hello time: obs-1 (boxed) + obs-2 (same hello resumes it).
+	if !waitForLog(logs, "ev=dm-resume") || !strings.Contains(logs(), "n=2") || !strings.Contains(logs(), "ids=obs-1,obs-2") {
+		t.Fatal("dm-resume trace not logged with the id list")
+	}
+
+	// Ack the resumed dm frame: the trace carries the refId as msgId.
+	dc.ack("obs-1")
+	if !waitForLog(logs, "ev=dm-ack") {
+		t.Fatal("dm-ack trace not logged")
+	}
+	if l := logs(); !strings.Contains(l, "msgId=obs-1") || !strings.Contains(l, "dev="+dev.DeviceID) || !strings.Contains(l, "ch=dm:x") {
+		t.Fatalf("dm-ack trace missing fields: %q", l)
+	}
+
+	// Client-initiated close handshake: ev=socket-close who=client.
+	dc.closeClean()
+	if !waitForLog(logs, "ev=socket-close") || !strings.Contains(logs(), "who=client") {
+		t.Fatalf("socket-close trace wrong; log tail=%q", tail600(logs()))
 	}
 
 	// shed: overflow past the cap logs the dropped oldest.
 	for i := 0; i <= 512; i++ {
 		box.Enqueue(deviceFrame{V: 1, Kind: "mail", MsgID: fmt.Sprintf("obs-fill-%d", i), Seq: int64(2 + i), Channel: "dm:x", Ciphertext: "ct"})
 	}
-	if logged := logs(); !strings.Contains(logged, "device-mail-shed dev="+dev.DeviceID) || !strings.Contains(logged, "obs-fill-0") {
-		t.Fatal("shed line missing or wrong frame dropped")
+	if logged := logs(); !strings.Contains(logged, "ev=dm-shed") || !strings.Contains(logged, "dev="+dev.DeviceID) || !strings.Contains(logged, "msgId=obs-fill-0") {
+		t.Fatal("dm-shed trace missing or wrong frame dropped")
 	}
+}
+
+// tail600 is the log tail for failure dumps.
+func tail600(s string) string {
+	if len(s) > 600 {
+		return s[len(s)-600:]
+	}
+	return s
 }
 
 // waitForLog polls the captured stream — the server logs from its own
