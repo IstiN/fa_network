@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/IstiN/fa_network/internal/model"
+	"github.com/coder/websocket"
 )
 
 // networkChannelWire mirrors the bare ChannelWire the create endpoint
@@ -333,5 +336,44 @@ func TestSharedNetworkSessionsDefaultHidden(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("personal network must expose the session (owner decision §0.2)")
+	}
+}
+
+// TestDeviceWSFrameLimit (6db619e2 crash-loop, 2026-12-01): the
+// envelope contract allows 256 KiB payloads, but the coder/websocket
+// DEFAULT read limit (32768 bytes) killed every socket that received
+// a legal frame above it ("message too big: read limited at 32769
+// bytes") — one dial per roster publish. Legal-but-big frames must be
+// READ; frames past deviceWSFrameLimit must still trip the limit.
+func TestDeviceWSFrameLimit(t *testing.T) {
+	env := newTestEnv(t)
+	_, dev, _ := setUpDevice(t, env, "alice", "Alice")
+	dc := dialDeviceWS(t, env, dev.DeviceToken)
+	dc.hello(dev.DeviceID, 1)
+
+	// 40 KiB ciphertext — above the old default limit, under the cap:
+	// processed structurally (foreign network → error frame), socket alive.
+	big := strings.Repeat("A", 40<<10)
+	dc.send(deviceFrame{V: 1, Kind: "mail", MsgID: "big-1", Network: "foreign-net",
+		Channel: "ch", From: "user:alice", Ciphertext: big})
+	if f := dc.next("error"); f.RefID != "big-1" {
+		t.Fatalf("oversized-but-legal frame not read: got ref %q, want big-1", f.RefID)
+	}
+	dc.send(deviceFrame{V: 1, Kind: "ping", MsgID: "still-alive"})
+	dc.next("pong")
+
+	// 600 KiB frame — past deviceWSFrameLimit: the server tears down
+	// mid-frame (the client write may fail on the closing pipe — that
+	// IS the teardown), and the next read errors out either way.
+	huge := strings.Repeat("A", 600<<10)
+	raw, _ := json.Marshal(deviceFrame{V: 1, Kind: "mail", MsgID: "huge-1",
+		Network: "foreign-net", Channel: "ch", From: "user:alice", Ciphertext: huge})
+	wctx, wcancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer wcancel()
+	_ = dc.conn.Write(wctx, websocket.MessageText, raw) //nolint:errcheck — teardown expected
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, _, err := dc.conn.Read(ctx); err == nil {
+		t.Fatal("over-limit frame did not close the socket")
 	}
 }

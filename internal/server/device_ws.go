@@ -26,6 +26,14 @@ const (
 	deviceHeartbeat = 20 * time.Second
 	// deviceGhostAfter drops half-open sockets (two missed beats).
 	deviceGhostAfter = 45 * time.Second
+	// deviceWSFrameLimit bounds one device frame. The envelope contract
+	// allows 256 KiB payloads (maxEnvelopePayloadBytes); base64 on the
+	// wire expands them ~1.37x, so the DEFAULT coder/websocket read
+	// limit (32768) rejected legal mail frames by killing the socket —
+	// the 6db619e2 crash-loop ("message too big: read limited at
+	// 32769 bytes", one dial per publish). 512 KiB covers the largest
+	// legal frame with envelope-field slack and stays bounded.
+	deviceWSFrameLimit = 512 << 10
 	// deviceHelloTimeout bounds how long a socket may sit before hello.
 	deviceHelloTimeout = 10 * time.Second
 	// deviceMailboxCap bounds unacked mail held per device.
@@ -214,6 +222,7 @@ func (s *Server) serveDeviceWS(w http.ResponseWriter, r *http.Request, deviceTok
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(deviceWSFrameLimit)
 	dc := &deviceConn{
 		device:    device,
 		send:      make(chan deviceFrame, 64),
