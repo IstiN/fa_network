@@ -409,7 +409,19 @@ func TestDeviceMailObservability(t *testing.T) {
 	// mode=pushed: live socket receives; the same hello also resumes the
 	// boxed backlog (obs-1) — both log lines on one reconnect.
 	dc := dialDeviceWS(t, env, dev.DeviceToken)
-	live := env.srv.deviceConns.OfDevice(dev.DeviceID)
+	// CI race: the upgrade may complete before the server goroutine
+	// registers the conn — pushing against a nil conn would box instead
+	// of push. Wait for the registration, not for a sleep.
+	var live *deviceConn
+	for deadline := time.Now().Add(2 * time.Second); live == nil; {
+		live = env.srv.deviceConns.OfDevice(dev.DeviceID)
+		if live == nil {
+			if time.Now().After(deadline) {
+				t.Fatal("device conn never registered")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 	env.srv.pushMailFrame(dev.DeviceID, live, deviceFrame{V: 1, Kind: "mail", MsgID: "obs-2", Seq: 2, Channel: "dm:x", Ciphertext: "ct"})
 	dc.hello(dev.DeviceID, 1)
 	if f := dc.next("mail"); f.MsgID != "obs-2" && f.MsgID != "obs-1" {
