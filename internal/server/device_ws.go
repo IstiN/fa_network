@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -86,7 +88,16 @@ const (
 )
 
 // deviceConn is one live device socket.
+// newConnID mints a short random publisher id for one device
+// connection: retraction scoping compares it, never the device id.
+func newConnID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
 type deviceConn struct {
+	id        string // per-connection publisher id (retraction scoping)
 	device    *model.Device
 	send      chan deviceFrame
 	done      chan struct{}
@@ -224,6 +235,7 @@ func (s *Server) serveDeviceWS(w http.ResponseWriter, r *http.Request, deviceTok
 	}
 	conn.SetReadLimit(deviceWSFrameLimit)
 	dc := &deviceConn{
+		id:        newConnID(),
 		device:    device,
 		send:      make(chan deviceFrame, 64),
 		done:      make(chan struct{}),
@@ -472,8 +484,8 @@ func (s *Server) deviceReadPump(ctx context.Context, conn *websocket.Conn, dc *d
 		case kindMail:
 			s.deviceMailRoute(ctx, dc, f)
 		case kindPresence:
-			traceRosterSessions("presence-apply", dc.device.ID, f.Sessions)
-			s.deviceExposure.ApplyPresence(dc.device.ID, f.Agents, f.Sessions, s.cfg.Now())
+			traceRosterSessions("presence-apply", dc.device.ID, dc.id, f.Sessions)
+			s.deviceExposure.ApplyPresence(dc.device.ID, dc.id, f.Agents, f.Sessions, s.cfg.Now())
 			s.agentsFanout(dc.device)
 		default:
 			// hello outside handshake, unknown kinds: ignore (log-free

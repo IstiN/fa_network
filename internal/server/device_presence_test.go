@@ -54,8 +54,8 @@ func TestPresenceKeepsRosterDMPub(t *testing.T) {
 
 	// Roster PATCH delivers the key; a presence frame without dmPub
 	// arrives one second later (the production interleaving).
-	e.ApplyPresence(dev, []deviceAgentWire{{Name: "agent-a", State: "online", DMPub: pub}}, nil, now)
-	e.ApplyPresence(dev, []deviceAgentWire{{Name: "agent-a", State: "online"}}, nil, now.Add(time.Second))
+	e.ApplyPresence(dev, rosterWriterPatch, []deviceAgentWire{{Name: "agent-a", State: "online", DMPub: pub}}, nil, now)
+	e.ApplyPresence(dev, rosterWriterPatch, []deviceAgentWire{{Name: "agent-a", State: "online"}}, nil, now.Add(time.Second))
 	_, agents, _ := e.Roster(dev, "n1", now.Add(2*time.Second))
 	if len(agents) != 1 || agents[0].DMPub != pub {
 		t.Fatalf("dmPub wiped by presence frame: %+v", agents)
@@ -63,8 +63,8 @@ func TestPresenceKeepsRosterDMPub(t *testing.T) {
 
 	// A fresh agent that never had a key stays empty (no phantom key),
 	// and a non-empty dmPub rotates the stored one.
-	e.ApplyPresence(dev, []deviceAgentWire{{Name: "agent-b", State: "online"}}, nil, now.Add(3*time.Second))
-	e.ApplyPresence(dev, []deviceAgentWire{{Name: "agent-a", State: "online", DMPub: "[REDACTED:High-Entropy-String]"}}, nil, now.Add(4*time.Second))
+	e.ApplyPresence(dev, rosterWriterPatch, []deviceAgentWire{{Name: "agent-b", State: "online"}}, nil, now.Add(3*time.Second))
+	e.ApplyPresence(dev, rosterWriterPatch, []deviceAgentWire{{Name: "agent-a", State: "online", DMPub: "[REDACTED:High-Entropy-String]"}}, nil, now.Add(4*time.Second))
 	_, agents, _ = e.Roster(dev, "n1", now.Add(5*time.Second))
 	byName := map[string]string{}
 	for _, a := range agents {
@@ -92,8 +92,8 @@ func TestSessionMergePreservesRichRows(t *testing.T) {
 
 	// Rich roster row, then a bare {id,state} heartbeat: title/networks
 	// survive, the session stays visible in n1.
-	e.ApplyPresence(dev, nil, []deviceSessionWire{rich}, now)
-	e.ApplyPresence(dev, nil, []deviceSessionWire{{ID: "s1", State: "live"}}, now.Add(time.Second))
+	e.ApplyPresence(dev, rosterWriterPatch, nil, []deviceSessionWire{rich}, now)
+	e.ApplyPresence(dev, rosterWriterPatch, nil, []deviceSessionWire{{ID: "s1", State: "live"}}, now.Add(time.Second))
 	_, _, sessions := e.Roster(dev, "n1", now.Add(2*time.Second))
 	if len(sessions) != 1 || sessions[0].Title != "network_poc" || sessions[0].Path != "/tmp/x" {
 		t.Fatalf("stripped heartbeat wiped the rich row: %+v", sessions)
@@ -103,7 +103,7 @@ func TestSessionMergePreservesRichRows(t *testing.T) {
 	}
 
 	// Rename and exposure change (non-empty fields) still replace.
-	e.ApplyPresence(dev, nil, []deviceSessionWire{{ID: "s1", State: "live", Title: "renamed",
+	e.ApplyPresence(dev, rosterWriterPatch, nil, []deviceSessionWire{{ID: "s1", State: "live", Title: "renamed",
 		Networks: []string{"n2"}}}, now.Add(3*time.Second))
 	_, _, sessions = e.Roster(dev, "n2", now.Add(4*time.Second))
 	if len(sessions) != 1 || sessions[0].Title != "renamed" {
@@ -115,16 +115,68 @@ func TestSessionMergePreservesRichRows(t *testing.T) {
 	}
 
 	// Retraction (offline + networks=[]) still deletes outright.
-	e.ApplyPresence(dev, nil, []deviceSessionWire{{ID: "s1", State: "offline"}}, now.Add(5*time.Second))
+	e.ApplyPresence(dev, rosterWriterPatch, nil, []deviceSessionWire{{ID: "s1", State: "offline"}}, now.Add(5*time.Second))
 	_, _, sessions = e.Roster(dev, "n2", now.Add(6*time.Second))
 	if len(sessions) != 0 {
 		t.Fatalf("retraction did not delete: %+v", sessions)
 	}
 
 	// A fresh bare row (no stored predecessor) gains no phantom fields.
-	e.ApplyPresence(dev, nil, []deviceSessionWire{{ID: "s2", State: "live"}}, now.Add(7*time.Second))
+	e.ApplyPresence(dev, rosterWriterPatch, nil, []deviceSessionWire{{ID: "s2", State: "live"}}, now.Add(7*time.Second))
 	_, _, sessions = e.Roster(dev, "n1", now.Add(8*time.Second))
 	if len(sessions) != 0 {
 		t.Fatalf("phantom networks on a fresh bare row: %+v", sessions)
+	}
+}
+
+// TestRetractionPublisherScoped (2026-12-07, peer-approved design): a
+// device-WS connection retracts ONLY its own rows; roster PATCH is
+// device-authoritative. Old clients' catalog-wide stop()/fan-out
+// retractions can no longer delete the daemon's PATCH-written rows.
+func TestRetractionPublisherScoped(t *testing.T) {
+	e := newDeviceExposure()
+	now := time.Now()
+	const dev = "d1"
+	live := func(id string) []deviceSessionWire {
+		return []deviceSessionWire{{ID: id, State: "live", Title: "t-" + id, Networks: []string{"n1"}}}
+	}
+	retract := func(id string) []deviceSessionWire {
+		return []deviceSessionWire{{ID: id, State: "offline"}} // offline + networks=[] = retraction
+	}
+	visible := func(at time.Time) int {
+		_, _, sessions := e.Roster(dev, "n1", at)
+		return len(sessions)
+	}
+
+	// PATCH-written rich row: a WS retraction from any conn is ignored;
+	// a PATCH retraction (device-authoritative) deletes it.
+	e.ApplyPresence(dev, rosterWriterPatch, nil, live("s1"), now)
+	e.ApplyPresence(dev, "c-old", nil, retract("s1"), now.Add(time.Second))
+	if visible(now.Add(2*time.Second)) != 1 {
+		t.Fatal("WS retraction deleted a PATCH-owned row")
+	}
+	e.ApplyPresence(dev, rosterWriterPatch, nil, retract("s1"), now.Add(3*time.Second))
+	if visible(now.Add(4*time.Second)) != 0 {
+		t.Fatal("PATCH retraction did not delete")
+	}
+
+	// A WS conn retracts its OWN row, never another conn's.
+	e.ApplyPresence(dev, "c1", nil, live("s2"), now.Add(5*time.Second))
+	e.ApplyPresence(dev, "c2", nil, retract("s2"), now.Add(6*time.Second))
+	if visible(now.Add(7*time.Second)) != 1 {
+		t.Fatal("foreign conn retraction deleted the row")
+	}
+	e.ApplyPresence(dev, "c1", nil, retract("s2"), now.Add(8*time.Second))
+	if visible(now.Add(9*time.Second)) != 0 {
+		t.Fatal("own conn retraction did not delete")
+	}
+
+	// Ownership transfer: a WS row rewritten by PATCH becomes
+	// PATCH-owned — the old conn's retraction is ignored.
+	e.ApplyPresence(dev, "c1", nil, live("s3"), now.Add(10*time.Second))
+	e.ApplyPresence(dev, rosterWriterPatch, nil, live("s3"), now.Add(11*time.Second))
+	e.ApplyPresence(dev, "c1", nil, retract("s3"), now.Add(12*time.Second))
+	if visible(now.Add(13*time.Second)) != 1 {
+		t.Fatal("old conn retracted a PATCH-owned row")
 	}
 }

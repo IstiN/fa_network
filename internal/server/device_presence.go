@@ -63,6 +63,11 @@ func validDisplay(s string) bool {
 	return true
 }
 
+// rosterWriterPatch marks rows written by HTTP roster PATCH: the
+// device's own token (or owner JWT) is authoritative for every
+// publisher on the device, unlike a single WS connection.
+const rosterWriterPatch = "patch"
+
 // deviceAgentWire is one agent entry of a presence frame / roster.
 type deviceAgentWire struct {
 	Name  string `json:"name"` // agentName; address = name@deviceId
@@ -180,8 +185,12 @@ type deviceState struct {
 	sessions    map[string]deviceSessionWire
 	agentSeen   map[string]time.Time // server receive time per entry
 	sessionSeen map[string]time.Time
-	lastReceive time.Time
-	graceUntil  time.Time
+	// sessionWriter tracks each session row's publisher: a device-WS
+	// connId, or rosterWriterPatch for HTTP roster PATCH (device-
+	// authoritative). WS retractions delete only their own conn's rows.
+	sessionWriter map[string]string
+	lastReceive   time.Time
+	graceUntil    time.Time
 }
 
 func newDeviceExposure() *DeviceExposure {
@@ -195,12 +204,13 @@ func (e *DeviceExposure) state(deviceID string, now time.Time) *deviceState {
 	st, ok := e.byDevice[deviceID]
 	if !ok {
 		st = &deviceState{
-			machine:     MachineOffline,
-			agents:      map[string]deviceAgentWire{},
-			sessions:    map[string]deviceSessionWire{},
-			agentSeen:   map[string]time.Time{},
-			sessionSeen: map[string]time.Time{},
-			lastReceive: now,
+			machine:       MachineOffline,
+			agents:        map[string]deviceAgentWire{},
+			sessions:      map[string]deviceSessionWire{},
+			agentSeen:     map[string]time.Time{},
+			sessionSeen:   map[string]time.Time{},
+			sessionWriter: map[string]string{},
+			lastReceive:   now,
 		}
 		e.byDevice[deviceID] = st
 	}
@@ -231,7 +241,7 @@ func (e *DeviceExposure) SetMachine(deviceID, machine string, now time.Time) {
 // server-inferred — the frame only refreshes the receive clock.
 // Entries carrying control/bidi characters in display fields are
 // skipped (same posture as the REST patch's 400).
-func (e *DeviceExposure) ApplyPresence(deviceID string, agents []deviceAgentWire, sessions []deviceSessionWire, now time.Time) {
+func (e *DeviceExposure) ApplyPresence(deviceID, writer string, agents []deviceAgentWire, sessions []deviceSessionWire, now time.Time) {
 	st := e.state(deviceID, now)
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -252,7 +262,7 @@ func (e *DeviceExposure) ApplyPresence(deviceID string, agents []deviceAgentWire
 		st.agentSeen[a.Name] = now
 	}
 	for _, ses := range sessions {
-		applySessionEntry(st, ses, now)
+		applySessionEntry(st, ses, writer, now)
 	}
 	e.reapLocked(now)
 }
@@ -262,7 +272,7 @@ func (e *DeviceExposure) ApplyPresence(deviceID string, agents []deviceAgentWire
 // (directory metadata, law 3) so competing publishers on one device
 // (daemon full snapshot vs per-session CLI presence) can be told apart
 // by shape. Bounded: first 12 sessions, rest counted.
-func traceRosterSessions(ev, deviceID string, sessions []deviceSessionWire) {
+func traceRosterSessions(ev, deviceID, writer string, sessions []deviceSessionWire) {
 	parts := make([]string, 0, 12)
 	for i, ses := range sessions {
 		if i == 12 {
@@ -281,32 +291,21 @@ func traceRosterSessions(ev, deviceID string, sessions []deviceSessionWire) {
 		parts = append(parts, fmt.Sprintf("%s:%s:n%d:%s", id, ses.State, len(ses.Networks), title))
 	}
 	dmTrace(ev, "-", "dev", deviceID, "sessions", strconv.Itoa(len(sessions)),
-		"ses", strings.Join(parts, ","))
+		"w", writer, "ses", strings.Join(parts, ","))
 }
 
 // applySessionEntry merges one session row: invalid display strings are
 // skipped; an offline entry with empty networks is an authoritative
 // retraction (contract §8.2 — deleted, not stored; only a fresh
 // connector patch resurrects it).
-func applySessionEntry(st *deviceState, ses deviceSessionWire, now time.Time) {
-	if ses.ID == "" || !validDisplay(ses.Title) || !validDisplay(ses.Path) {
-		return
-	}
-	if ses.State == "offline" && len(ses.Networks) == 0 {
-		delete(st.sessions, ses.ID)
-		delete(st.sessionSeen, ses.ID)
-		return
-	}
-	// Older clients' presence heartbeats carry bare {id,state} rows —
-	// no title/networks/path. Last-write-wins then wiped the rich
-	// roster-PATCH row every heartbeat, and networks=[] made the
-	// session invisible in EVERY network (Roster's containsNet
-	// filter): "live rows were published, projection shows nothing"
-	// (2026-12-07 trace: 01a1ceda:live:n0: with empty title).
-	// Empty incoming fields = not an update: preserve the stored
-	// ones; non-empty replaces (rename, exposure change). The
-	// offline+networks=[] retraction above stays the only delete.
-	prev := st.sessions[ses.ID]
+// preserveSessionFields merges one incoming row against its stored
+// predecessor: older clients' presence heartbeats carry bare
+// {id,state} rows — no title/networks/path. Last-write-wins then wiped
+// the rich roster-PATCH row every heartbeat, and networks=[] made the
+// session invisible in EVERY network (Roster's containsNet filter).
+// Empty incoming fields = not an update; non-empty replaces (rename,
+// exposure change). offline+networks=[] retraction is the only delete.
+func preserveSessionFields(prev deviceSessionWire, ses *deviceSessionWire) {
 	if ses.Title == "" {
 		ses.Title = prev.Title
 	}
@@ -322,8 +321,30 @@ func applySessionEntry(st *deviceState, ses deviceSessionWire, now time.Time) {
 	if ses.Extra == nil {
 		ses.Extra = prev.Extra
 	}
+}
+
+func applySessionEntry(st *deviceState, ses deviceSessionWire, writer string, now time.Time) {
+	if ses.ID == "" || !validDisplay(ses.Title) || !validDisplay(ses.Path) {
+		return
+	}
+	if ses.State == "offline" && len(ses.Networks) == 0 {
+		// Publisher-scoped retraction (2026-12-07 incident): a device-WS
+		// connection retracts ONLY its own conn's rows; roster PATCH is
+		// device-authoritative and retracts anything. Old clients'
+		// catalog-wide stop()/fan-out retractions can no longer delete
+		// the daemon's PATCH-written rich rows, nor another CLI's rows.
+		if writer != rosterWriterPatch && st.sessionWriter[ses.ID] != writer {
+			return
+		}
+		delete(st.sessions, ses.ID)
+		delete(st.sessionSeen, ses.ID)
+		delete(st.sessionWriter, ses.ID)
+		return
+	}
+	preserveSessionFields(st.sessions[ses.ID], &ses)
 	st.sessions[ses.ID] = ses
 	st.sessionSeen[ses.ID] = now
+	st.sessionWriter[ses.ID] = writer
 }
 
 // offlineEntryTL bounds how long an offline device's projected entries

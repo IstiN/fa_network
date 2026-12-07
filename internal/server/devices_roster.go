@@ -61,8 +61,8 @@ func (s *Server) patchDeviceRoster(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidCreds, msg)
 		return
 	}
-	traceRosterSessions("roster-patch", deviceID, patch.Sessions)
-	s.deviceExposure.ApplyPresence(deviceID, patch.Agents, patch.Sessions, s.cfg.Now())
+	traceRosterSessions("roster-patch", deviceID, rosterWriterPatch, patch.Sessions)
+	s.deviceExposure.ApplyPresence(deviceID, rosterWriterPatch, patch.Agents, patch.Sessions, s.cfg.Now())
 	s.agentsFanout(device)
 	writeJSON(w, http.StatusOK, map[string]any{"patched": deviceID})
 }
