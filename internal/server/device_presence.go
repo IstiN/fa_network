@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unicode"
@@ -252,6 +255,33 @@ func (e *DeviceExposure) ApplyPresence(deviceID string, agents []deviceAgentWire
 		applySessionEntry(st, ses, now)
 	}
 	e.reapLocked(now)
+}
+
+// traceRosterSessions logs one [dm-trace] line per incoming roster
+// write (PATCH or presence frame): per-session id/state/networks/title
+// (directory metadata, law 3) so competing publishers on one device
+// (daemon full snapshot vs per-session CLI presence) can be told apart
+// by shape. Bounded: first 12 sessions, rest counted.
+func traceRosterSessions(ev, deviceID string, sessions []deviceSessionWire) {
+	parts := make([]string, 0, 12)
+	for i, ses := range sessions {
+		if i == 12 {
+			parts = append(parts, "+"+strconv.Itoa(len(sessions)-12)+"more")
+			break
+		}
+		title := ses.Title
+		if len(title) > 24 {
+			title = title[:24]
+		}
+		title = strings.ReplaceAll(title, " ", "_")
+		id := ses.ID
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		parts = append(parts, fmt.Sprintf("%s:%s:n%d:%s", id, ses.State, len(ses.Networks), title))
+	}
+	dmTrace(ev, "-", "dev", deviceID, "sessions", strconv.Itoa(len(sessions)),
+		"ses", strings.Join(parts, ","))
 }
 
 // applySessionEntry merges one session row: invalid display strings are

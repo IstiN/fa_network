@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -375,5 +376,35 @@ func TestDeviceWSFrameLimit(t *testing.T) {
 	defer cancel()
 	if _, _, err := dc.conn.Read(ctx); err == nil {
 		t.Fatal("over-limit frame did not close the socket")
+	}
+}
+
+// TestRosterPatchTrace: the [dm-trace] roster-patch line carries the
+// per-session id/state/networks/title summary (multi-publisher forensics:
+// daemon full snapshot vs per-session CLI presence on one device).
+func TestRosterPatchTrace(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.authedToken("alice", "Alice")
+	dev := enrollDevice(t, env, jwt, "macbook")
+
+	var logBuf lockedBuffer
+	prev := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	body := map[string]any{"agents": []map[string]any{{"name": "alf", "state": "live"}},
+		"sessions": []map[string]any{
+			{"id": "01a1ceda-c767", "title": "network poc", "state": "live", "networks": []string{"n1"}},
+			{"id": "01a06644-7b1b", "title": "goal_builder", "state": "offline"},
+		}}
+	if rec := env.do("PATCH", "/api/devices/"+dev.DeviceID+"/roster", body, jwt); rec.Code != 200 {
+		t.Fatalf("patch = %d", rec.Code)
+	}
+	logged := logBuf.String()
+	for _, want := range []string{"ev=roster-patch", "dev=" + dev.DeviceID, "sessions=2",
+		"01a1ceda:live:n1:network_poc", "01a06644:offline:n0:goal_builder"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("roster-patch trace missing %q: %q", want, logged)
+		}
 	}
 }

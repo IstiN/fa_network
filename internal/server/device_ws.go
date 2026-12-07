@@ -472,6 +472,7 @@ func (s *Server) deviceReadPump(ctx context.Context, conn *websocket.Conn, dc *d
 		case kindMail:
 			s.deviceMailRoute(ctx, dc, f)
 		case kindPresence:
+			traceRosterSessions("presence-apply", dc.device.ID, f.Sessions)
 			s.deviceExposure.ApplyPresence(dc.device.ID, f.Agents, f.Sessions, s.cfg.Now())
 			s.agentsFanout(dc.device)
 		default:
