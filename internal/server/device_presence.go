@@ -297,6 +297,31 @@ func applySessionEntry(st *deviceState, ses deviceSessionWire, now time.Time) {
 		delete(st.sessionSeen, ses.ID)
 		return
 	}
+	// Older clients' presence heartbeats carry bare {id,state} rows —
+	// no title/networks/path. Last-write-wins then wiped the rich
+	// roster-PATCH row every heartbeat, and networks=[] made the
+	// session invisible in EVERY network (Roster's containsNet
+	// filter): "live rows were published, projection shows nothing"
+	// (2026-12-07 trace: 01a1ceda:live:n0: with empty title).
+	// Empty incoming fields = not an update: preserve the stored
+	// ones; non-empty replaces (rename, exposure change). The
+	// offline+networks=[] retraction above stays the only delete.
+	prev := st.sessions[ses.ID]
+	if ses.Title == "" {
+		ses.Title = prev.Title
+	}
+	if ses.Path == "" {
+		ses.Path = prev.Path
+	}
+	if len(ses.Networks) == 0 {
+		ses.Networks = prev.Networks
+	}
+	if ses.LastActivity == "" {
+		ses.LastActivity = prev.LastActivity
+	}
+	if ses.Extra == nil {
+		ses.Extra = prev.Extra
+	}
 	st.sessions[ses.ID] = ses
 	st.sessionSeen[ses.ID] = now
 }

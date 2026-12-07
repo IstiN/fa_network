@@ -77,3 +77,54 @@ func TestPresenceKeepsRosterDMPub(t *testing.T) {
 		t.Fatalf("phantom dmPub on keyless agent: %q", byName["agent-b"])
 	}
 }
+
+// TestSessionMergePreservesRichRows (2026-12-07 trace): old clients'
+// presence heartbeats carry bare {id,state} rows; last-write-wins wiped
+// title/networks of the roster-PATCH row, and networks=[] hid the
+// session from every network. Empty incoming fields must preserve the
+// stored ones; retraction (offline+networks=[]) still deletes.
+func TestSessionMergePreservesRichRows(t *testing.T) {
+	e := newDeviceExposure()
+	now := time.Now()
+	const dev = "d1"
+	rich := deviceSessionWire{ID: "s1", State: "live", Title: "network_poc",
+		Path: "/tmp/x", Networks: []string{"n1"}, LastActivity: "2026-12-07T09:00:00Z"}
+
+	// Rich roster row, then a bare {id,state} heartbeat: title/networks
+	// survive, the session stays visible in n1.
+	e.ApplyPresence(dev, nil, []deviceSessionWire{rich}, now)
+	e.ApplyPresence(dev, nil, []deviceSessionWire{{ID: "s1", State: "live"}}, now.Add(time.Second))
+	_, _, sessions := e.Roster(dev, "n1", now.Add(2*time.Second))
+	if len(sessions) != 1 || sessions[0].Title != "network_poc" || sessions[0].Path != "/tmp/x" {
+		t.Fatalf("stripped heartbeat wiped the rich row: %+v", sessions)
+	}
+	if sessions[0].LastActivity != "2026-12-07T09:00:00Z" {
+		t.Fatalf("lastActivity not preserved: %+v", sessions[0])
+	}
+
+	// Rename and exposure change (non-empty fields) still replace.
+	e.ApplyPresence(dev, nil, []deviceSessionWire{{ID: "s1", State: "live", Title: "renamed",
+		Networks: []string{"n2"}}}, now.Add(3*time.Second))
+	_, _, sessions = e.Roster(dev, "n2", now.Add(4*time.Second))
+	if len(sessions) != 1 || sessions[0].Title != "renamed" {
+		t.Fatalf("rename/exposure change not applied: %+v", sessions)
+	}
+	_, _, sessions = e.Roster(dev, "n1", now.Add(4*time.Second))
+	if len(sessions) != 0 {
+		t.Fatalf("old network exposure survived the change: %+v", sessions)
+	}
+
+	// Retraction (offline + networks=[]) still deletes outright.
+	e.ApplyPresence(dev, nil, []deviceSessionWire{{ID: "s1", State: "offline"}}, now.Add(5*time.Second))
+	_, _, sessions = e.Roster(dev, "n2", now.Add(6*time.Second))
+	if len(sessions) != 0 {
+		t.Fatalf("retraction did not delete: %+v", sessions)
+	}
+
+	// A fresh bare row (no stored predecessor) gains no phantom fields.
+	e.ApplyPresence(dev, nil, []deviceSessionWire{{ID: "s2", State: "live"}}, now.Add(7*time.Second))
+	_, _, sessions = e.Roster(dev, "n1", now.Add(8*time.Second))
+	if len(sessions) != 0 {
+		t.Fatalf("phantom networks on a fresh bare row: %+v", sessions)
+	}
+}
