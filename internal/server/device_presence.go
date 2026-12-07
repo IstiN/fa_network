@@ -237,6 +237,14 @@ func (e *DeviceExposure) ApplyPresence(deviceID string, agents []deviceAgentWire
 		if a.Name == "" || !validDisplay(a.Name) || (a.DMPub != "" && !validDisplay(a.DMPub)) {
 			continue
 		}
+		// Presence frames carry agents as {name,state} only — dmPub
+		// arrives via roster PATCH. Replace-semantics wiped the key on
+		// every presence frame (phone: "no roster dmPub" although the
+		// PATCH had delivered it). Empty incoming dmPub = not an
+		// update: keep the stored key; a non-empty one rotates it.
+		if a.DMPub == "" {
+			a.DMPub = st.agents[a.Name].DMPub
+		}
 		st.agents[a.Name] = a
 		st.agentSeen[a.Name] = now
 	}
