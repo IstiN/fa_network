@@ -58,7 +58,7 @@ jobs:
             --project "${{ vars.GCP_PROJECT_ID }}" \
             --region "${{ vars.GCP_REGION }}" \
             --port 8080 \
-            --timeout=360 \
+            --timeout=3600 \
             --cpu 1 --memory 512Mi \
             --min-instances 0 --max-instances 1 \
             --concurrency 100 \
