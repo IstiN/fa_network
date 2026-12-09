@@ -135,6 +135,14 @@ type Inbox interface {
 	// inboxMaxEntries) with the newest envelope and the per-user unread
 	// count; order is assembly-defined (the handler sorts and paginates).
 	InboxEntries(ctx context.Context, userID string) ([]*model.InboxEntry, error)
+	// DMInboxEntries returns the caller's DM conversations — virtual
+	// channels `dm:user:<uid>:<agent>@<device>` — with the newest
+	// envelope and per-user unread count. Channel.Name carries the
+	// agent id, Channel.ID the full dm channel id; Channel.NetworkID is
+	// empty (DMs are not network rows). Same first-touch baseline as
+	// InboxEntries: no row yet → cursor at the conversation's max, so
+	// counts are final (no historical unread flood).
+	DMInboxEntries(ctx context.Context, userID string) ([]*model.InboxEntry, error)
 }
 
 // Sessions persists browser session tokens (activity = retention clock).

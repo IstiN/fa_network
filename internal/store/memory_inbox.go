@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 
 	"github.com/IstiN/fa_network/internal/model"
 )
@@ -121,6 +122,56 @@ func (m *MemStore) InboxEntries(_ context.Context, userID string) ([]*model.Inbo
 		}
 	}
 	return out, nil
+}
+
+// DMInboxEntries implements Inbox for virtual DM channels: every
+// `dm:user:<userID>:<agent>@<device>` conversation that has envelopes,
+// with the newest envelope and per-user unread count. First-touch
+// baseline inline (write lock already held), same as InboxEntries.
+func (m *MemStore) DMInboxEntries(_ context.Context, userID string) ([]*model.InboxEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prefix := "dm:user:" + userID + ":"
+	out := make([]*model.InboxEntry, 0, 8)
+	for id, all := range m.envs {
+		if !strings.HasPrefix(id, prefix) || len(all) == 0 {
+			continue
+		}
+		if _, ok := m.reads[userID][id]; !ok {
+			if m.reads[userID] == nil {
+				m.reads[userID] = map[string]int64{}
+			}
+			m.reads[userID][id] = m.chanSeq[id]
+		}
+		cursor := m.reads[userID][id]
+		entry := &model.InboxEntry{Channel: dmChannelRow(id)}
+		last := all[len(all)-1]
+		cp := last
+		cp.Mentions = append([]string(nil), last.Mentions...)
+		entry.LastEnvelope = &cp
+		for _, e := range all {
+			if e.Seq > cursor {
+				entry.UnreadCount++
+			}
+		}
+		out = append(out, entry)
+		if len(out) >= inboxMaxEntries {
+			break
+		}
+	}
+	return out, nil
+}
+
+// dmChannelRow builds the minimal channel projection of a dm channel id
+// (Name = the agent id, the inbox merge key).
+func dmChannelRow(id string) *model.Channel {
+	name := id
+	if _, agent, ok := strings.Cut(strings.TrimPrefix(id, "dm:user:"), ":"); ok {
+		if agentOnly, _, ok2 := strings.Cut(agent, "@"); ok2 {
+			name = agentOnly
+		}
+	}
+	return &model.Channel{ID: id, Name: name}
 }
 
 // EnvelopeByID implements Envelopes (ErrNotFound for unknown ids).

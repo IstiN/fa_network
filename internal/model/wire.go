@@ -190,10 +190,16 @@ type InboxItemWire struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
 	// LastActivity is RFC3339; null for empty channels and agents
-	// without a hub lastSeen.
+	// without a hub lastSeen (agent rows with a DM conversation use the
+	// newest DM envelope time).
 	LastActivity *time.Time    `json:"lastActivity"`
-	UnreadCount  *int          `json:"unreadCount,omitempty"` // channels only
-	LastEnvelope *EnvelopeWire `json:"lastEnvelope,omitempty"` // channels only
+	UnreadCount  *int          `json:"unreadCount,omitempty"` // channels and DM agents
+	LastEnvelope *EnvelopeWire `json:"lastEnvelope,omitempty"` // channels and DM agents
+	// DmChannelID is the conversation id to read-mark (PATCH
+	// /api/channels/{id}/read); set on agent rows that have a DM
+	// thread with the caller. Empty on plain channel rows and agents
+	// without DM history.
+	DmChannelID string `json:"dmChannelId,omitempty"`
 	// Presence is the roster hint for agent entries ("" on channels).
 	Presence string `json:"presence,omitempty"`
 }

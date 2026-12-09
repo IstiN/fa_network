@@ -123,6 +123,59 @@ func ContractTest(t *testing.T, newStore func(t *testing.T) Store) {
 		}
 	})
 
+	t.Run("dm inbox conversations baseline unread scope", func(t *testing.T) {
+		s := newStore(t)
+		defer s.Close(ctx)
+		seed := func(ch, id string) {
+			_, err := s.AppendEnvelope(ctx, &model.Envelope{
+				ChannelID: ch, ID: id, SenderID: "user:u1", Payload: "sealed-" + id,
+			})
+			if err != nil {
+				t.Fatalf("seed %s/%s: %v", ch, id, err)
+			}
+		}
+		seed("dm:user:u1:agentA@devX", "d1")
+		seed("dm:user:u1:agentA@devX", "d2")
+		seed("dm:user:u2:agentB@devY", "e1")
+
+		// First aggregate fetch baselines: pre-existing history is not
+		// unread; u1 sees only their own conversation, u2 theirs.
+		own, err := s.DMInboxEntries(ctx, "u1")
+		if err != nil || len(own) != 1 {
+			t.Fatalf("u1 dm entries: %v %+v", err, own)
+		}
+		if own[0].Channel.ID != "dm:user:u1:agentA@devX" || own[0].Channel.Name != "agentA" {
+			t.Fatalf("dm row keys: %+v", own[0].Channel)
+		}
+		if own[0].UnreadCount != 0 || own[0].LastEnvelope == nil {
+			t.Fatalf("baseline: unread=%d env=%+v", own[0].UnreadCount, own[0].LastEnvelope)
+		}
+		foreign, err := s.DMInboxEntries(ctx, "u2")
+		if err != nil || len(foreign) != 1 || foreign[0].Channel.Name != "agentB" {
+			t.Fatalf("u2 dm entries: %v %+v", err, foreign)
+		}
+
+		// New envelope → unread 1 for the owner only.
+		seed("dm:user:u1:agentA@devX", "d3")
+		own, err = s.DMInboxEntries(ctx, "u1")
+		if err != nil || len(own) != 1 || own[0].UnreadCount != 1 {
+			t.Fatalf("after d3: %v %+v", err, own)
+		}
+		other, err := s.DMInboxEntries(ctx, "u2")
+		if err != nil || len(other) != 1 || other[0].UnreadCount != 0 {
+			t.Fatalf("u2 must not see u1 traffic: %v %+v", err, other)
+		}
+
+		// MarkRead is monotonic and scope-true.
+		if err := s.MarkRead(ctx, "u1", "dm:user:u1:agentA@devX", 3); err != nil {
+			t.Fatalf("mark read: %v", err)
+		}
+		own, err = s.DMInboxEntries(ctx, "u1")
+		if err != nil || own[0].UnreadCount != 0 {
+			t.Fatalf("after mark read: %v %+v", err, own)
+		}
+	})
+
 	t.Run("channels", func(t *testing.T) {
 		s := newStore(t)
 		defer s.Close(ctx)

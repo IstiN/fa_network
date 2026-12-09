@@ -96,7 +96,10 @@ func (s *Server) getInbox(w http.ResponseWriter, r *http.Request) {
 }
 
 // inboxViews assembles the fully ordered merge view: store channel
-// entries plus roster agents of every membership network.
+// entries plus DM conversations plus roster agents of every membership
+// network. DM conversations merge INTO their roster agent row (badge +
+// preview on the session line); agents without a roster row get a
+// standalone row so the badge survives roster gaps.
 func (s *Server) inboxViews(r *http.Request, userID string) ([]inboxItemView, error) {
 	entries, err := s.st.InboxEntries(r.Context(), userID)
 	if err != nil {
@@ -112,8 +115,76 @@ func (s *Server) inboxViews(r *http.Request, userID string) ([]inboxItemView, er
 	}
 	views := inboxChannelViews(entries)
 	views = append(views, s.inboxAgentViews(r, networks)...)
+	dmViews, err := s.dmInboxViews(r, userID)
+	if err != nil {
+		return nil, err
+	}
+	views = mergeDMViews(views, dmViews)
 	sortInboxViews(views)
 	return views, nil
+}
+
+// dmInboxViews renders the caller's DM conversations as agent-shaped
+// rows keyed by agent id (the roster merge key). Title is the agent id
+// (the roster row, when present, carries the display name).
+func (s *Server) dmInboxViews(r *http.Request, userID string) ([]inboxItemView, error) {
+	dmEntries, err := s.st.DMInboxEntries(r.Context(), userID)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]inboxItemView, 0, len(dmEntries))
+	for _, entry := range dmEntries {
+		unread := entry.UnreadCount
+		item := model.InboxItemWire{
+			Kind:        "agent",
+			ID:          entry.Channel.Name,
+			Title:       entry.Channel.Name,
+			UnreadCount: &unread,
+			DmChannelID: entry.Channel.ID,
+		}
+		var activity time.Time
+		if entry.LastEnvelope != nil {
+			at := entry.LastEnvelope.CreatedAt
+			item.LastActivity = &at
+			env := model.EnvelopeWireOf(entry.LastEnvelope)
+			item.LastEnvelope = &env
+			activity = at
+		}
+		views = append(views, inboxItemView{wire: item, activity: activity})
+	}
+	return views, nil
+}
+
+// mergeDMViews folds DM rows into matching roster agent rows (by agent
+// id or display name — clients address dm: by the agent id, tests and
+// early clients by name); leftovers stay standalone (a roster gap never
+// hides a badge). The DM envelope time wins over the roster lastSeen
+// (newer signal).
+func mergeDMViews(views, dmViews []inboxItemView) []inboxItemView {
+	byAgent := map[string]int{}
+	for i, v := range views {
+		if v.wire.Kind != "agent" {
+			continue
+		}
+		byAgent[v.wire.ID] = i
+		if v.wire.Title != "" {
+			byAgent[v.wire.Title] = i
+		}
+	}
+	for _, dm := range dmViews {
+		if idx, ok := byAgent[dm.wire.ID]; ok {
+			views[idx].wire.UnreadCount = dm.wire.UnreadCount
+			views[idx].wire.LastEnvelope = dm.wire.LastEnvelope
+			views[idx].wire.DmChannelID = dm.wire.DmChannelID
+			if dm.activity.After(views[idx].activity) {
+				views[idx].wire.LastActivity = dm.wire.LastActivity
+				views[idx].activity = dm.activity
+			}
+			continue
+		}
+		views = append(views, dm)
+	}
+	return views
 }
 
 // inboxChannelViews projects store entries: unread count + OPAQUE last
@@ -266,6 +337,14 @@ func (s *Server) markChannelRead(w http.ResponseWriter, r *http.Request) {
 	if principal == nil {
 		return
 	}
+	// DM conversations are virtual channels: the id embeds the owner
+	// (`dm:user:<uid>:<agent>@<device>`), so ownership IS the gate —
+	// the same 404 class as serveDMMessages never leaks existence.
+	channelID := r.PathValue("channelId")
+	if dm, ok := parseDMChannel(channelID); ok {
+		s.markDMChannelRead(w, r, principal.UserID, channelID, dm)
+		return
+	}
 	channel := s.loadChannel(w, r)
 	if channel == nil {
 		return
@@ -276,6 +355,26 @@ func (s *Server) markChannelRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.applyReadMark(r, principal.UserID, channel); err != nil {
+		var client *readMarkClientError
+		if errors.As(err, &client) {
+			writeError(w, http.StatusBadRequest, "bad_request", client.msg)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal", "store error")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// markDMChannelRead advances the owner's dm conversation cursor; a
+// foreign owner is a generic 404 (no existence oracle). Body semantics
+// are the channel's: seq | envelopeId | all, monotonic, clamped.
+func (s *Server) markDMChannelRead(w http.ResponseWriter, r *http.Request, userID, channelID string, dm dmAddress) {
+	if dm.userID != userID {
+		writeError(w, http.StatusNotFound, CodeNotFound, "unknown channel")
+		return
+	}
+	if err := s.applyReadMark(r, userID, &model.Channel{ID: channelID}); err != nil {
 		var client *readMarkClientError
 		if errors.As(err, &client) {
 			writeError(w, http.StatusBadRequest, "bad_request", client.msg)

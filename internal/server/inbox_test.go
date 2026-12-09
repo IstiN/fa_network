@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
 )
 
 // inboxResponse decodes the GET /api/inbox envelope.
@@ -23,6 +24,7 @@ type inboxItem struct {
 	LastActivity *time.Time     `json:"lastActivity"`
 	UnreadCount  *int           `json:"unreadCount"`
 	LastEnvelope *lastEnvelope  `json:"lastEnvelope"`
+	DmChannelID  string         `json:"dmChannelId"`
 	Presence     string         `json:"presence"`
 	Raw          map[string]any `json:"-"`
 }

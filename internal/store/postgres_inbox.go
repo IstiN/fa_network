@@ -4,9 +4,104 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/IstiN/fa_network/internal/model"
 )
+
+// dmInboxBaseline anchors the caller's cursor at each dm conversation's
+// current max (first-touch, same rule as baselineAllReads).
+const dmInboxBaseline = `
+	INSERT INTO channel_reads (user_id, channel_id, seq)
+	SELECT $1, d.channel_id, d.max_seq FROM (
+		SELECT channel_id, MAX(seq) AS max_seq FROM envelopes
+		WHERE channel_id LIKE 'dm:user:' || $1 || ':%'
+		GROUP BY channel_id
+	) d
+	ON CONFLICT (user_id, channel_id) DO NOTHING`
+
+// scanDMEntry scans one conversation row into the wire-shape entry.
+func scanDMEntry(rows *sql.Rows) (*model.InboxEntry, error) {
+	var chID, envID, senderID, payload, senderKey, senderName string
+	var cursor, unread, envSeq int64
+	var mentions []byte
+	var createdAt time.Time
+	if err := rows.Scan(&chID, &cursor, &unread,
+		&envID, &senderID, &payload, &senderKey, &senderName,
+		&mentions, &createdAt, &envSeq); err != nil {
+		return nil, err
+	}
+	entry := &model.InboxEntry{Channel: dmChannelRow(chID), UnreadCount: int(unread)}
+	if envID != "" {
+		env := model.Envelope{
+			ID: envID, SenderID: senderID, Payload: payload,
+			SenderKey: senderKey, SenderName: senderName,
+			CreatedAt: createdAt, Seq: envSeq,
+		}
+		_ = unmarshalJSON(mentions, &env.Mentions)
+		entry.LastEnvelope = &env
+	}
+	return entry, nil
+}
+
+// DMInboxEntries implements Inbox for virtual DM channels (baseline
+// first, then the join — the returned unread counts are final).
+func (p *PGStore) DMInboxEntries(ctx context.Context, userID string) ([]*model.InboxEntry, error) {
+	rows, err := p.queryDMInboxRows(ctx, userID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	return scanDMRows(rows)
+}
+
+// queryDMInboxRows anchors the caller's cursor at each dm conversation's
+// current max (first-touch, same rule as baselineAllReads) and returns
+// the conversation join: ids, the cursor, the newest envelope (LATERAL),
+// and the unread count beyond the cursor. Payload columns ride along
+// opaquely — nothing is decoded.
+func (p *PGStore) queryDMInboxRows(ctx context.Context, userID string) (*sql.Rows, error) {
+	if _, err := p.db.ExecContext(ctx, dmInboxBaseline, userID); err != nil {
+		return nil, err
+	}
+	return p.db.QueryContext(ctx, `
+		WITH d AS (
+			SELECT channel_id, MAX(seq) AS max_seq FROM envelopes
+			WHERE channel_id LIKE 'dm:user:' || $1 || ':%'
+			GROUP BY channel_id
+		)
+		SELECT d.channel_id,
+		       COALESCE(r.seq, 0),
+		       (SELECT COUNT(*) FROM envelopes n
+		         WHERE n.channel_id = d.channel_id
+		           AND n.seq > COALESCE(r.seq, 0)) AS unread,
+		       COALESCE(e.id, ''), COALESCE(e.sender_id, ''), COALESCE(e.payload, ''),
+		       COALESCE(e.sender_key, ''), COALESCE(e.sender_name, ''),
+		       COALESCE(e.mentions, '[]'::jsonb), COALESCE(e.created_at, 'epoch'::timestamptz),
+		       COALESCE(e.seq, 0)
+		FROM d
+		LEFT JOIN channel_reads r ON r.channel_id = d.channel_id AND r.user_id = $1
+		LEFT JOIN LATERAL (
+			SELECT id, sender_id, payload, sender_key, sender_name,
+			       mentions, created_at, seq
+			FROM envelopes WHERE channel_id = d.channel_id
+			ORDER BY seq DESC LIMIT 1
+		) e ON true
+		LIMIT $2`, userID, inboxMaxEntries)
+}
+
+// scanDMRows scans the dm conversation join.
+func scanDMRows(rows *sql.Rows) ([]*model.InboxEntry, error) {
+	out := []*model.InboxEntry{}
+	for rows.Next() {
+		entry, err := scanDMEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, mapErr(rows.Err())
+}
 
 // EnvelopeByID implements Envelopes (ErrNotFound for unknown ids —
 // read cursors reject foreign envelope ids with a 4xx).

@@ -759,6 +759,13 @@ paths:
         channel's current max — a client can never push its cursor into
         the future. `envelopeId` must belong to THIS channel; a foreign
         or unknown id is `400 bad_request`.
+
+        DM conversations are virtual channels `dm:user:<uid>:<agent>@<device>`.
+        For those, the ownership check replaces the membership check: the
+        caller's account must own the embedded uid (the conversation
+        owner); `channelId` in the inbox agent rows (`dmChannelId`) is
+        the id to pass here. The body, monotonicity and clamping are
+        identical; idempotent.
       security:
         - authJwt: []
       parameters:
@@ -781,7 +788,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
-          description: Unknown channel (generic, E1).
+          description: Unknown channel (generic, E1) — or a dm: channel whose embedded owner is not the caller.
 
   /api/inbox:
     get:
@@ -1796,14 +1803,26 @@ components:
           description: Last envelope time (channels); hub lastSeen when known (agents); null otherwise.
         unreadCount:
           type: integer
-          description: Channels only — envelopes beyond the account's read cursor.
+          description: |
+            Envelopes beyond the account's read cursor. Present on
+            channel rows AND on agent rows that have a DM conversation
+            with the caller (the badge source for both kinds; agents
+            without DM history omit it).
         lastEnvelope:
           allOf:
             - $ref: '#/components/schemas/Envelope'
           description: |
-            Channels only — the newest stored envelope. `payload` is
-            opaque ciphertext (or raw public-channel bytes); preview
-            decryption is client-side.
+            The newest stored envelope of the conversation (channel row,
+            or the agent's DM thread). `payload` is opaque ciphertext
+            (or raw public-channel bytes); preview decryption is
+            client-side.
+        dmChannelId:
+          type: string
+          description: |
+            Agent rows only — the caller's DM conversation id with this
+            agent (`dm:user:<uid>:<agent>@<device>`); pass it to PATCH
+            /api/channels/{channelId}/read to mark the thread read.
+            Absent on plain channel rows and agents without DM history.
         presence:
           type: string
           enum: [live, busy, offline]
