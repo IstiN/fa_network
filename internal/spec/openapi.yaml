@@ -846,6 +846,13 @@ paths:
         user's personal network on first enroll (owner = the user,
         private, no join-password semantics). Rate-limited to 10/min per
         user.
+
+        **Idempotent replay:** when the body carries `idempotencyKey`
+        (a client-generated stable value for this browser/install), the
+        SAME account+key pair never enrolls twice: a replay returns
+        `200` with the SAME `deviceId` and NO `deviceToken` (the first
+        201 already delivered it) — double-submits and OAuth retries
+        cannot mint duplicate dead devices.
       security:
         - authJwt: []
       requestBody:
@@ -862,6 +869,14 @@ paths:
                   type: string
                   maxLength: 32
                   description: Client-declared host platform tag (e.g. `darwin-arm64`, `android`); control characters and bidi overrides rejected.
+                idempotencyKey:
+                  type: string
+                  maxLength: 128
+                  description: |
+                    Optional enroll-idempotency key: stable per browser
+                    install/machine. A replay with the same account+key
+                    returns the existing device (200, no new token)
+                    instead of enrolling a duplicate.
       responses:
         '201':
           description: Device enrolled; personal network present.
@@ -883,6 +898,23 @@ paths:
                       Opaque bearer (deviceToken scheme). Shown once; store
                       it in the device key store (Keychain / keystore /
                       chrome.storage / ~/.fah).
+                  personalNetwork:
+                    $ref: '#/components/schemas/Network'
+        '200':
+          description: |
+            Idempotent replay — the same account+`idempotencyKey` device
+            already exists. No new token is minted (the first 201
+            delivered it); the row count is unchanged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deviceId, personalNetwork]
+                properties:
+                  deviceId:
+                    type: string
+                  platform:
+                    type: string
                   personalNetwork:
                     $ref: '#/components/schemas/Network'
         '401':
@@ -1078,7 +1110,8 @@ paths:
         The owner's JWT or the device's own deviceToken. Revocation kicks
         live device sockets, removes the token from the auth index and
         rejects future WS-ticket mints. Foreign devices read as 404
-        (no existence oracle).
+        (no existence oracle). Idempotent: a replay on an already-revoked
+        device is the requested end state — 200, never 404.
       security:
         - authJwt: []
         - deviceToken: []

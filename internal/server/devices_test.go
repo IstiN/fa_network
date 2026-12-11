@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"strings"
 	"testing"
 
 	"github.com/IstiN/fa_network/internal/model"
@@ -308,5 +310,91 @@ func TestDeviceFriendlyName(t *testing.T) {
 	decodeBody(t, rec, &after)
 	if len(after.Devices) != 1 || after.Devices[0].FriendlyName != "" {
 		t.Fatalf("clear failed: %+v", after.Devices)
+	}
+}
+
+// TestEnrollIdempotencyKey — a replayed enroll body (same account +
+// same client key) returns the SAME device without a second token or a
+// duplicate row; different keys still create distinct devices.
+func TestEnrollIdempotencyKey(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.authedToken("alice", "Alice")
+
+	first := env.do("POST", "/api/devices/enroll", map[string]any{
+		"name": "browser", "platform": "web", "idempotencyKey": "k-1",
+	}, jwt)
+	if first.Code != 201 {
+		t.Fatalf("first enroll: %d %s", first.Code, first.Body.String())
+	}
+	var one deviceEnrollBody
+	decodeBody(t, first, &one)
+
+	replay := env.do("POST", "/api/devices/enroll", map[string]any{
+		"name": "browser", "platform": "web", "idempotencyKey": "k-1",
+	}, jwt)
+	if replay.Code != 200 {
+		t.Fatalf("replay enroll: %d %s", replay.Code, replay.Body.String())
+	}
+	var two deviceEnrollBody
+	decodeBody(t, replay, &two)
+	if two.DeviceID != one.DeviceID {
+		t.Fatalf("replay device = %q, want %q", two.DeviceID, one.DeviceID)
+	}
+	if two.DeviceToken != "" {
+		t.Fatalf("replay must not mint a second token")
+	}
+	devices, err := env.st.DevicesOfUser(t.Context(), "alice")
+	if err != nil || len(devices) != 1 {
+		t.Fatalf("want exactly one device row, got %d (%v)", len(devices), err)
+	}
+
+	// A different key still creates a new device (two real machines).
+	other := env.do("POST", "/api/devices/enroll", map[string]any{
+		"name": "browser", "platform": "web", "idempotencyKey": "k-2",
+	}, jwt)
+	if other.Code != 201 {
+		t.Fatalf("second key enroll: %d %s", other.Code, other.Body.String())
+	}
+}
+
+// TestRevokeIdempotent — DELETE reached its end state on the first call;
+// a replay is 200, not 404, and the device stays out of the auth index.
+func TestRevokeIdempotent(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.authedToken("alice", "Alice")
+	dev := enrollDevice(t, env, jwt, "desktop")
+
+	rec := env.do("DELETE", "/api/devices/"+dev.DeviceID, nil, jwt)
+	if rec.Code != 200 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = env.do("DELETE", "/api/devices/"+dev.DeviceID, nil, jwt)
+	if rec.Code != 200 {
+		t.Fatalf("revoke replay: %d %s (want idempotent 200)", rec.Code, rec.Body.String())
+	}
+	hash := sha256.Sum256([]byte(dev.DeviceToken))
+	if _, err := env.st.DeviceByTokenHash(t.Context(), hash[:]); err == nil {
+		t.Fatal("revoked device must not resolve by token")
+	}
+}
+
+// TestEnrollValidation — the 400 classes of the enroll body (long
+// name/platform/key, control characters) stay rejectable before any
+// device row is created.
+func TestEnrollValidation(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.authedToken("alice", "Alice")
+	cases := []map[string]any{
+		{"name": strings.Repeat("x", 129)},
+		{"platform": strings.Repeat("x", 33)},
+		{"idempotencyKey": strings.Repeat("x", 129)},
+		{"name": "bad\x00name"},
+		{"platform": "bad\x01platform"},
+	}
+	for _, body := range cases {
+		rec := env.do("POST", "/api/devices/enroll", body, jwt)
+		if rec.Code != 400 {
+			t.Fatalf("enroll %v: %d %s (want 400)", body, rec.Code, rec.Body.String())
+		}
 	}
 }

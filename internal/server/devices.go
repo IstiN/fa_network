@@ -26,6 +26,10 @@ const deviceEnrollRatePer = time.Minute
 type deviceEnrollRequest struct {
 	Name     string `json:"name"`
 	Platform string `json:"platform"`
+	// IdempotencyKey makes enroll replay-safe: the same account+key
+	// call returns the SAME device (no duplicate rows, no second
+	// token) instead of enrolling a new machine.
+	IdempotencyKey string `json:"idempotencyKey"`
 }
 
 // enrollDevice implements POST /api/devices/enroll: ai-native JWT in,
@@ -56,10 +60,18 @@ func (s *Server) enrollDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidCreds, "device name/platform: control characters not allowed")
 		return
 	}
+	if len(req.IdempotencyKey) > deviceEnrollKeyLimit {
+		writeError(w, http.StatusBadRequest, CodeInvalidCreds, "idempotencyKey too long")
+		return
+	}
 
 	network, err := s.personalNetworkOf(r, principal)
 	if err != nil {
 		writeStoreErr(w, err, "personal network")
+		return
+	}
+
+	if s.tryEnrollReplay(w, r, principal.UserID, req, network) {
 		return
 	}
 
@@ -71,6 +83,7 @@ func (s *Server) enrollDevice(w http.ResponseWriter, r *http.Request) {
 		Name:      deviceNameOr(req.Name),
 		Platform:  req.Platform,
 		TokenHash: hash[:],
+		EnrollKey: req.IdempotencyKey,
 		CreatedAt: s.cfg.Now(),
 	}
 	if err := s.st.CreateDevice(r.Context(), device); err != nil {
@@ -164,6 +177,9 @@ const deviceFriendlyNameLimit = 64
 // every other display cap).
 const deviceNameLimit = 128
 
+// deviceEnrollKeyLimit bounds the client enroll-idempotency key.
+const deviceEnrollKeyLimit = 128
+
 // devicePlatformLimit bounds the client-declared platform tag.
 const devicePlatformLimit = 32
 
@@ -255,7 +271,9 @@ func (s *Server) listAccountDevices(w http.ResponseWriter, r *http.Request) {
 
 // revoke performs the shared revocation tail (store + socket kick).
 func (s *Server) revoke(w http.ResponseWriter, r *http.Request, deviceID string) {
-	if err := s.st.RevokeDevice(r.Context(), deviceID, s.cfg.Now()); err != nil {
+	// Idempotent DELETE: a replay on an already-revoked device is the
+	// requested end state, not an error.
+	if err := s.st.RevokeDevice(r.Context(), deviceID, s.cfg.Now()); err != nil && !store.IsNotFound(err) {
 		writeStoreErr(w, err, "device")
 		return
 	}
@@ -287,4 +305,23 @@ func (s *Server) resolveDevice(w http.ResponseWriter, r *http.Request) *model.De
 		return nil
 	}
 	return device
+}
+
+// tryEnrollReplay answers a replayed enroll (same account + same client
+// key) with the existing device — no new row, no new token (the first
+// response already carried it). False = no replay, proceed to create.
+func (s *Server) tryEnrollReplay(w http.ResponseWriter, r *http.Request, userID string, req deviceEnrollRequest, network *model.Network) bool {
+	if req.IdempotencyKey == "" {
+		return false
+	}
+	existing, err := s.st.DeviceByEnrollKey(r.Context(), userID, req.IdempotencyKey)
+	if err != nil {
+		return false
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deviceId":        existing.ID,
+		"personalNetwork": model.NetworkWireOf(network),
+		"platform":        existing.Platform,
+	})
+	return true
 }

@@ -130,8 +130,12 @@ type Device struct {
 	Platform     string // client-declared host platform ('' unknown)
 	FriendlyName string // owner-set display name ('' = unset)
 	TokenHash    []byte
-	CreatedAt    time.Time
-	RevokedAt    *time.Time
+	// EnrollKey is the client-supplied idempotency key of the enroll
+	// call ('' when not provided) — replaying the same key returns the
+	// SAME device instead of enrolling a duplicate.
+	EnrollKey string
+	CreatedAt time.Time
+	RevokedAt *time.Time
 }
 
 // Session is a browser session token issued by join (memory only, E7).

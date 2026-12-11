@@ -53,6 +53,10 @@ type Devices interface {
 	// auth path for device-scoped WS tickets and REST. Revoked devices
 	// resolve to ErrNotFound (revocation == deletion for auth).
 	DeviceByTokenHash(ctx context.Context, hash []byte) (*model.Device, error)
+	// DeviceByEnrollKey resolves the enroll-idempotency lookup: the
+	// account's non-revoked device that was created with this client
+	// key. Empty keys and unknown keys are ErrNotFound.
+	DeviceByEnrollKey(ctx context.Context, userID, key string) (*model.Device, error)
 	DevicesOfUser(ctx context.Context, userID string) ([]*model.Device, error)
 	// RenameDevice sets the account-scoped friendly display name
 	// (owner UX; '' clears). ErrNotFound when the device is unknown,

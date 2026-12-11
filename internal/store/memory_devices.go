@@ -130,6 +130,22 @@ func (m *MemStore) CreateDevice(_ context.Context, d *model.Device) error {
 	return m.devices.create(d)
 }
 
+// DeviceByEnrollKey implements Devices: the account+key idempotency
+// lookup (revoked rows never match; empty keys never match).
+func (m *MemStore) DeviceByEnrollKey(_ context.Context, userID, key string) (*model.Device, error) {
+	if key == "" {
+		return nil, notFound("device", key)
+	}
+	m.devices.mu.RLock()
+	defer m.devices.mu.RUnlock()
+	for _, d := range m.devices.byID {
+		if d.UserID == userID && d.EnrollKey == key && d.RevokedAt == nil {
+			return cloneDevice(d), nil
+		}
+	}
+	return nil, notFound("device", key)
+}
+
 // Device implements Devices.
 func (m *MemStore) Device(_ context.Context, deviceID string) (*model.Device, error) {
 	d, ok := m.devices.byIDLookup(deviceID)
