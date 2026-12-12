@@ -66,3 +66,14 @@ func newHolderID() string {
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
+
+// wireRelayLease enforces one live hub session per relay identity: the
+// newest instance owns it (Postgres lease), superseded instances park
+// instead of evicting. A no-op for stores/clients that can't take part.
+func wireRelayLease(st any, hubClient any) {
+	l, okL := st.(relayLeaser)
+	c, okC := hubClient.(standbyer)
+	if okL && okC {
+		superviseRelayLease(context.Background(), l, c, time.Now().UnixMilli(), leaseInterval, leaseTTL)
+	}
+}
