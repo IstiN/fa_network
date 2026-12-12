@@ -48,6 +48,13 @@ func buildServer(st store.Store) *server.Server {
 		log.Fatalf("auth: %v", err)
 	}
 	hubClient := openHub()
+	// One live hub session per relay identity: the newest instance owns it
+	// (Postgres lease), superseded instances park instead of evicting.
+	if l, ok := st.(relayLeaser); ok {
+		if c, ok := hubClient.(standbyer); ok {
+			superviseRelayLease(context.Background(), l, c, time.Now().UnixMilli(), leaseInterval, leaseTTL)
+		}
+	}
 	go func() {
 		if err := hubClient.Run(context.Background()); err != nil {
 			log.Printf("hub: %v", err)
