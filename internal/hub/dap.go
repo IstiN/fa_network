@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -43,6 +44,7 @@ type DapClient struct {
 	logf        func(string, ...any)
 	waitersMu   sync.Mutex
 	waiters     map[string]chan frame
+	standby     atomic.Bool
 }
 
 // DapConfig wires one relay identity against a dap hub.
@@ -135,12 +137,22 @@ func (d *DapClient) Run(ctx context.Context) error {
 		if d.isClosed() {
 			return nil
 		}
+		if d.standby.Load() {
+			backoff = d.backoffInit
+			if err := d.parked(ctx); err != nil {
+				return err
+			}
+			continue
+		}
 		err := d.connectOnce(ctx)
 		if d.isClosed() {
 			return nil
 		}
 		d.setOnline(false)
 		d.emit(Event{Kind: EventOffline, At: d.now()})
+		if d.standby.Load() {
+			continue
+		}
 		d.logf("dap: disconnected (%v); retrying in %s", err, backoff)
 		select {
 		case <-d.closed:
@@ -196,6 +208,9 @@ func (d *DapClient) connectOnce(ctx context.Context) error {
 		d.conn = nil
 		d.connMu.Unlock()
 	}()
+	if d.standby.Load() {
+		return errStandby
+	}
 
 	if err := d.hello(ctx, conn); err != nil {
 		return err

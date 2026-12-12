@@ -143,7 +143,7 @@ func pingAndMigrate(ctx context.Context, db *sql.DB) (*PGStore, error) {
 
 func migrate(ctx context.Context, db *sql.DB) (*PGStore, error) {
 	stmts := append([]string{pgSchema}, pgAlterStatements...)
-	stmts = append(stmts, pgDeviceSchema)
+	stmts = append(stmts, pgDeviceSchema, pgLeaseSchema)
 	stmts = append(stmts, pgDeviceAlter...)
 	if err := execAll(ctx, db, stmts...); err != nil {
 		_ = db.Close()
