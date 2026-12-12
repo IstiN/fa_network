@@ -277,7 +277,11 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request, deviceID string)
 		writeStoreErr(w, err, "device")
 		return
 	}
+	// Revocation purges every projection: the live socket dies AND the
+	// retained offline roster rows go with it (§9 — a revoked device
+	// must never resurface in a network roster).
 	s.deviceConns.Kick(deviceID)
+	s.deviceExposure.DropDevice(deviceID)
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": deviceID})
 }
 

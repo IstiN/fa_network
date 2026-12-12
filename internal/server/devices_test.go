@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/IstiN/fa_network/internal/model"
 )
@@ -396,5 +397,82 @@ func TestEnrollValidation(t *testing.T) {
 		if rec.Code != 400 {
 			t.Fatalf("enroll %v: %d %s (want 400)", body, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// TestRevokeDropsRosterProjection — §9: a revoked device must vanish
+// from the NETWORK roster (not just the account list): the retained
+// offline projection rows die with the revoke, and a later snapshot
+// never resurrects them.
+func TestRevokeDropsRosterProjection(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.authedToken("alice", "Alice")
+	dev := enrollDevice(t, env, jwt, "macbook")
+	netID := dev.PersonalNetwork.ID
+
+	rec := env.do("PATCH", "/api/devices/"+dev.DeviceID+"/roster",
+		map[string]any{"sessions": []map[string]any{
+			{"id": "s1", "state": "live", "networks": []string{netID}, "title": "work"},
+		}}, jwt)
+	if rec.Code != 200 {
+		t.Fatalf("roster patch: %d %s", rec.Code, rec.Body.String())
+	}
+	var before struct {
+		Devices []networkDeviceRosterWire `json:"devices"`
+	}
+	decodeBody(t, env.do("GET", "/api/networks/"+netID+"/devices", nil, jwt), &before)
+	if len(before.Devices) != 1 {
+		t.Fatalf("roster before revoke: %d", len(before.Devices))
+	}
+
+	if rec := env.do("DELETE", "/api/devices/"+dev.DeviceID, nil, jwt); rec.Code != 200 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var after struct {
+		Devices []networkDeviceRosterWire `json:"devices"`
+	}
+	decodeBody(t, env.do("GET", "/api/networks/"+netID+"/devices", nil, jwt), &after)
+	if len(after.Devices) != 0 {
+		t.Fatalf("revoked device still in roster: %+v", after.Devices)
+	}
+	// The account list stays audit-honest (revokedAt), not hidden.
+	var account struct {
+		Devices []struct {
+			DeviceID  string     `json:"deviceId"`
+			RevokedAt *time.Time `json:"revokedAt"`
+		} `json:"devices"`
+	}
+	decodeBody(t, env.do("GET", "/api/devices", nil, jwt), &account)
+	if len(account.Devices) != 1 || account.Devices[0].RevokedAt == nil {
+		t.Fatalf("account list must keep the revoked row with revokedAt: %+v", account.Devices)
+	}
+}
+
+// TestRevokedDeviceCannotRepatchRoster — a revoked device rejects roster
+// patches even for its owner (404, no oracle): no path can resurrect a
+// revoked device's projection rows in a network roster.
+func TestRevokedDeviceCannotRepatchRoster(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.authedToken("alice", "Alice")
+	dev := enrollDevice(t, env, jwt, "macbook")
+	netID := dev.PersonalNetwork.ID
+
+	if rec := env.do("DELETE", "/api/devices/"+dev.DeviceID, nil, jwt); rec.Code != 200 {
+		t.Fatalf("revoke: %d", rec.Code)
+	}
+	rec := env.do("PATCH", "/api/devices/"+dev.DeviceID+"/roster",
+		map[string]any{"sessions": []map[string]any{
+			{"id": "s1", "state": "live", "networks": []string{netID}, "title": "zombie"},
+		}}, jwt)
+	if rec.Code != 404 {
+		t.Fatalf("revoked roster patch: %d %s (want 404)", rec.Code, rec.Body.String())
+	}
+	var roster struct {
+		Devices []networkDeviceRosterWire `json:"devices"`
+	}
+	decodeBody(t, env.do("GET", "/api/networks/"+netID+"/devices", nil, jwt), &roster)
+	if len(roster.Devices) != 0 {
+		t.Fatalf("revoked device resurrected in roster: %+v", roster.Devices)
 	}
 }

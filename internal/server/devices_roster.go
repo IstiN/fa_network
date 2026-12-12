@@ -201,7 +201,9 @@ func (s *Server) resolvePatchDevice(w http.ResponseWriter, r *http.Request, devi
 		return nil, false
 	}
 	device, err := s.st.Device(r.Context(), deviceID)
-	if err != nil || device.UserID != principal.UserID {
+	// Revoked devices read as missing: a stale owner client must never
+	// re-apply presence for a revoked device (§9 — no resurrection).
+	if err != nil || device.UserID != principal.UserID || device.RevokedAt != nil {
 		writeError(w, http.StatusNotFound, CodeNotFound, "no such device")
 		return nil, false
 	}
