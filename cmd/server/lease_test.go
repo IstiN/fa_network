@@ -80,3 +80,22 @@ func TestSuperviseRelayLeaseFlipsToStandby(t *testing.T) {
 		t.Fatalf("lost lease must park the relay")
 	}
 }
+
+type leaserStandby struct {
+	*fakeLeaser
+	*fakeStandby
+}
+
+func TestWireRelayLeaseOnlyWhenBothSidesSupportIt(t *testing.T) {
+	both := leaserStandby{&fakeLeaser{ok: false}, &fakeStandby{}}
+	wireRelayLease(both, both)
+	if !both.get() {
+		t.Fatalf("a losing instance must be parked immediately")
+	}
+	plain := &fakeStandby{}
+	wireRelayLease(struct{}{}, plain) // store without lease support: no-op
+	wireRelayLease(&fakeLeaser{ok: false}, struct{}{})
+	if plain.get() {
+		t.Fatalf("no lease support must leave the relay running")
+	}
+}
