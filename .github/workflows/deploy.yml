@@ -60,6 +60,7 @@ jobs:
             --port 8080 \
             --timeout=3600 \
             --cpu 1 --memory 512Mi \
+            --no-cpu-throttling \
             --min-instances 0 --max-instances 1 \
             --concurrency 100 \
             --add-cloudsql-instances ai-native-478811:us-central1:learn-ai-db \
