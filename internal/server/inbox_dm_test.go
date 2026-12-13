@@ -147,3 +147,73 @@ func TestInboxDMMergesIntoRosterRow(t *testing.T) {
 		t.Fatalf("want exactly one kb-agent row, got %d: %+v", kbRows, out.Items)
 	}
 }
+
+// TestInboxDMRowHumanTitleAndDevice — a DM row carries the HUMAN session
+// title from the roster projection (never the raw uuid) plus the device
+// id and its friendly label, so the same agent on several machines stays
+// distinguishable in All/Chats.
+func TestInboxDMRowHumanTitleAndDevice(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.authedToken("alice", "Alice")
+	dev := enrollDevice(t, env, jwt, "EPBYGROW03B0")
+	netID := dev.PersonalNetwork.ID
+	const sessionID = "01a1ceda-c767-7e9e-b16b-203817f2a9c2"
+
+	// Roster session metadata: the human title lives here.
+	rec := env.do("PATCH", "/api/devices/"+dev.DeviceID+"/roster", map[string]any{
+		"sessions": []map[string]any{
+			{"id": sessionID, "state": "live", "networks": []string{netID}, "title": "network-redesign"},
+		},
+	}, jwt)
+	if rec.Code != 200 {
+		t.Fatalf("roster patch: %d %s", rec.Code, rec.Body.String())
+	}
+	// Owner-set friendly device label.
+	if rec := env.do("PATCH", "/api/devices/"+dev.DeviceID+"/name",
+		map[string]any{"name": "workbook"}, jwt); rec.Code != 200 {
+		t.Fatalf("rename: %d %s", rec.Code, rec.Body.String())
+	}
+
+	channel := "dm:user:alice:" + sessionID + "@" + dev.DeviceID
+	if _, err := env.st.AppendEnvelope(t.Context(), &model.Envelope{
+		ChannelID: channel, ID: "m1", SenderID: "user:alice", Payload: "sealed-m1",
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	var row *inboxItem
+	out := getInbox(t, env, jwt, "", 0)
+	for i, it := range out.Items {
+		if it.Kind == "agent" && it.ID == sessionID {
+			row = &out.Items[i]
+		}
+	}
+	if row == nil {
+		t.Fatalf("dm row missing: %+v", out.Items)
+	}
+	if row.Title != "network-redesign" {
+		t.Fatalf("title = %q, want the human session title", row.Title)
+	}
+	if row.DeviceID != dev.DeviceID || row.DeviceName != "workbook" {
+		t.Fatalf("device label: id=%q name=%q", row.DeviceID, row.DeviceName)
+	}
+
+	// A row with no session metadata keeps an EMPTY title (client shows
+	// the short id) — never the raw uuid.
+	ghost := "dm:user:alice:deadbeef-0000@devX"
+	if _, err := env.st.AppendEnvelope(t.Context(), &model.Envelope{
+		ChannelID: ghost, ID: "g1", SenderID: "user:alice", Payload: "sealed-g1",
+	}); err != nil {
+		t.Fatalf("seed ghost: %v", err)
+	}
+	out = getInbox(t, env, jwt, "", 0)
+	for _, it := range out.Items {
+		if it.Kind == "agent" && it.ID == "deadbeef-0000" {
+			if it.Title != "" {
+				t.Fatalf("unknown-session title = %q, want empty", it.Title)
+			}
+			return
+		}
+	}
+	t.Fatalf("ghost dm row missing: %+v", out.Items)
+}

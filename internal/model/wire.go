@@ -200,6 +200,12 @@ type InboxItemWire struct {
 	// thread with the caller. Empty on plain channel rows and agents
 	// without DM history.
 	DmChannelID string `json:"dmChannelId,omitempty"`
+	// DeviceID/DeviceName label the device behind an agent-row DM
+	// conversation (the same agent may run on several machines): the
+	// entry's device id and its owner-set friendly name (falling back
+	// to the enroll host name). Empty on plain channel rows.
+	DeviceID   string `json:"deviceId,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
 	// Presence is the roster hint for agent entries ("" on channels).
 	Presence string `json:"presence,omitempty"`
 }

@@ -125,22 +125,31 @@ func (s *Server) inboxViews(r *http.Request, userID string) ([]inboxItemView, er
 }
 
 // dmInboxViews renders the caller's DM conversations as agent-shaped
-// rows keyed by agent id (the roster merge key). Title is the agent id
-// (the roster row, when present, carries the display name).
+// rows keyed by agent id (the roster merge key). The title is the HUMAN
+// session title from the device roster projection (never the raw
+// session UUID — '' when unknown, the client shortens the id); the row
+// also carries the device id + friendly label so the same agent on
+// several machines stays distinguishable.
 func (s *Server) dmInboxViews(r *http.Request, userID string) ([]inboxItemView, error) {
 	dmEntries, err := s.st.DMInboxEntries(r.Context(), userID)
 	if err != nil {
 		return nil, err
 	}
+	devices := s.deviceLabels(r, userID)
 	views := make([]inboxItemView, 0, len(dmEntries))
 	for _, entry := range dmEntries {
 		unread := entry.UnreadCount
+		agentID, deviceID := dmRowParts(entry.Channel.ID)
 		item := model.InboxItemWire{
 			Kind:        "agent",
-			ID:          entry.Channel.Name,
-			Title:       entry.Channel.Name,
+			ID:          agentID,
+			Title:       s.sessionTitleOf(deviceID, agentID),
 			UnreadCount: &unread,
 			DmChannelID: entry.Channel.ID,
+			DeviceID:    deviceID,
+		}
+		if name, ok := devices[deviceID]; ok {
+			item.DeviceName = name
 		}
 		var activity time.Time
 		if entry.LastEnvelope != nil {
@@ -176,6 +185,13 @@ func mergeDMViews(views, dmViews []inboxItemView) []inboxItemView {
 			views[idx].wire.UnreadCount = dm.wire.UnreadCount
 			views[idx].wire.LastEnvelope = dm.wire.LastEnvelope
 			views[idx].wire.DmChannelID = dm.wire.DmChannelID
+			views[idx].wire.DeviceID = dm.wire.DeviceID
+			views[idx].wire.DeviceName = dm.wire.DeviceName
+			// The human session title beats a roster placeholder or a
+			// raw-id title; a real roster display name is kept.
+			if views[idx].wire.Title == "" || views[idx].wire.Title == views[idx].wire.ID {
+				views[idx].wire.Title = dm.wire.Title
+			}
 			if dm.activity.After(views[idx].activity) {
 				views[idx].wire.LastActivity = dm.wire.LastActivity
 				views[idx].activity = dm.activity
@@ -426,3 +442,40 @@ func (s *Server) markReadByEnvelope(r *http.Request, userID string, channel *mod
 	}
 	return s.st.MarkRead(r.Context(), userID, channel.ID, env.Seq)
 }
+
+// dmRowParts splits a dm channel id into its agent and device parts.
+func dmRowParts(channelID string) (agentID, deviceID string) {
+	dm, ok := parseDMChannel(channelID)
+	if !ok {
+		return channelID, ""
+	}
+	return dm.agentName, dm.deviceID
+}
+
+// sessionTitleOf resolves the human session title behind a DM row: the
+// roster session metadata first, '' when unknown (never the uuid).
+func (s *Server) sessionTitleOf(deviceID, sessionID string) string {
+	if deviceID == "" || sessionID == "" {
+		return ""
+	}
+	return s.deviceExposure.SessionTitle(deviceID, sessionID)
+}
+
+// deviceLabels maps the caller's device ids to their display labels
+// (owner-set friendly name, falling back to the enroll host name).
+func (s *Server) deviceLabels(r *http.Request, userID string) map[string]string {
+	devices, err := s.st.DevicesOfUser(r.Context(), userID)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]string, len(devices))
+	for _, d := range devices {
+		if d.FriendlyName != "" {
+			out[d.ID] = d.FriendlyName
+		} else if d.Name != "" {
+			out[d.ID] = d.Name
+		}
+	}
+	return out
+}
+

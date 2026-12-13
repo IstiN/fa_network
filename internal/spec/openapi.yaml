@@ -1828,7 +1828,11 @@ components:
           description: Channel id (channel) or agent id (agent).
         title:
           type: string
-          description: Channel name or agent display name; may be empty — clients shorten 64-hex channel ids themselves.
+          description: |
+            Channel name, or — for agent rows — the HUMAN session title
+            from the device roster projection (never the raw session
+            uuid). Empty when no session metadata is known: clients
+            shorten the id themselves.
         lastActivity:
           type: string
           format: date-time
@@ -1856,6 +1860,16 @@ components:
             agent (`dm:user:<uid>:<agent>@<device>`); pass it to PATCH
             /api/channels/{channelId}/read to mark the thread read.
             Absent on plain channel rows and agents without DM history.
+        deviceId:
+          type: string
+          description: |
+            Agent rows only — the device behind the DM conversation
+            (the same agent id may run on several machines).
+        deviceName:
+          type: string
+          description: |
+            Agent rows only — the device's display label: the owner-set
+            friendly name, falling back to the enroll host name.
         presence:
           type: string
           enum: [live, busy, offline]

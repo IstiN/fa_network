@@ -25,6 +25,8 @@ type inboxItem struct {
 	UnreadCount  *int           `json:"unreadCount"`
 	LastEnvelope *lastEnvelope  `json:"lastEnvelope"`
 	DmChannelID  string         `json:"dmChannelId"`
+	DeviceID     string         `json:"deviceId"`
+	DeviceName   string         `json:"deviceName"`
 	Presence     string         `json:"presence"`
 	Raw          map[string]any `json:"-"`
 }
