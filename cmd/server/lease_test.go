@@ -86,16 +86,58 @@ type leaserStandby struct {
 	*fakeStandby
 }
 
-func TestWireRelayLeaseOnlyWhenBothSidesSupportIt(t *testing.T) {
+func TestWireRelayLeaseParksLosingDapClient(t *testing.T) {
 	both := leaserStandby{&fakeLeaser{ok: false}, &fakeStandby{}}
 	wireRelayLease(both, both)
 	if !both.get() {
 		t.Fatalf("a losing instance must be parked immediately")
 	}
+}
+
+func TestWireRelayLeaseNoopWithoutLeaseStore(t *testing.T) {
 	plain := &fakeStandby{}
 	wireRelayLease(struct{}{}, plain) // store without lease support: no-op
-	wireRelayLease(&fakeLeaser{ok: false}, struct{}{})
 	if plain.get() {
 		t.Fatalf("no lease support must leave the relay running")
 	}
+}
+
+// countingLeaser records claims so a test can see the heartbeat.
+type countingLeaser struct {
+	mu     sync.Mutex
+	claims int
+}
+
+func (c *countingLeaser) ClaimRelayLease(context.Context, string, int64, time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.claims++
+	return true, nil
+}
+
+func (c *countingLeaser) n() int { c.mu.Lock(); defer c.mu.Unlock(); return c.claims }
+
+// The offline stub (no dap URL) must still claim the lease at boot, so a
+// fresh stub revision supersedes an older dap-connected one on the same DB.
+func TestWireRelayLeaseOfflineStubClaims(t *testing.T) {
+	l := &countingLeaser{}
+	wireRelayLease(l, struct{}{})
+	if l.n() < 1 {
+		t.Fatalf("offline stub must claim the relay lease at boot")
+	}
+}
+
+func TestOfflineStubHeartbeatsLease(t *testing.T) {
+	l := &countingLeaser{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	superviseRelayLease(ctx, l, offlineStandby{}, 1, 5*time.Millisecond, time.Minute)
+	deadline := time.Now().Add(2 * time.Second)
+	for l.n() < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if l.n() < 3 {
+		t.Fatalf("offline stub must keep renewing the lease, got %d claims", l.n())
+	}
+	offlineStandby{}.SetStandby(true) // no-op, must not panic
 }
