@@ -266,8 +266,24 @@ func TestAINativeProviderGuards(t *testing.T) {
 	}
 	noIss := good
 	noIss.Issuer = ""
-	if _, err := provider.Validate(context.Background(), signHS256(t, noIss)); err != nil {
-		t.Fatalf("legacy token without iss rejected: %v", err)
+	if _, err := provider.Validate(context.Background(), signHS256(t, noIss)); !IsInvalidToken(err) {
+		t.Fatalf("token without iss err = %v, want invalid", err)
+	}
+	// Non-access tokens signed with the same shared secret are rejected.
+	refresh := canonical
+	refresh.Type = "refresh"
+	if _, err := provider.Validate(context.Background(), signHS256(t, refresh)); !IsInvalidToken(err) {
+		t.Fatalf("refresh token err = %v, want invalid", err)
+	}
+	partner := canonical
+	partner.Audience = jwt.ClaimStrings{"partner"}
+	if _, err := provider.Validate(context.Background(), signHS256(t, partner)); !IsInvalidToken(err) {
+		t.Fatalf("partner token err = %v, want invalid", err)
+	}
+	noExp := canonical
+	noExp.ExpiresAt = nil
+	if _, err := provider.Validate(context.Background(), signHS256(t, noExp)); !IsInvalidToken(err) {
+		t.Fatalf("token without exp err = %v, want invalid", err)
 	}
 	// Env override extends the accept-set.
 	custom := NewAINativeProvider(server.URL, []byte("shared-jwt-secret"), "custom.iss")

@@ -13,6 +13,9 @@ type Claims struct {
 	Name string `json:"name,omitempty"`
 	// UserID is the dmtools/IstiN-auth userId claim (sub stays email).
 	UserID string `json:"userId,omitempty"`
+	// Type is set by IstiN/auth on non-access tokens (refresh, partner
+	// refresh, bifrost gateway sessions); first-party access tokens leave it empty.
+	Type string `json:"type,omitempty"`
 }
 
 func invalid(format string, args ...any) error {
