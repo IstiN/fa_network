@@ -33,13 +33,27 @@ func limitJSONBody(next http.Handler) http.Handler {
 // client to X-Forwarded-For; its first hop is the client. Direct clients
 // (tests, no proxy) fall back to the RemoteAddr host.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
-			return first
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	peer := net.ParseIP(host)
+	// Cloud Run's front end APPENDS the real client address to any
+	// client-supplied X-Forwarded-For and connects from a link-local peer.
+	// Only the rightmost hop is trustworthy; the leftmost entry is attacker
+	// controlled and must never key lockouts or rate limits.
+	if peer != nil && (peer.IsLoopback() || peer.IsPrivate() || peer.IsLinkLocalUnicast()) {
+		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			p := strings.TrimSpace(parts[i])
+			if p == "" {
+				continue
+			}
+			if ip := net.ParseIP(p); ip != nil {
+				return ip.String()
+			}
+			break
 		}
 	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return host
 }

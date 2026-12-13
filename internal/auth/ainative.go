@@ -61,6 +61,20 @@ func (a *AINativeProvider) Validate(ctx context.Context, token string) (*Princip
 		return nil, err
 	}
 	claims := parsed
+	// Only first-party IstiN/auth ACCESS tokens may authenticate here. The
+	// shared HS256 secret also signs refresh tokens (type=refresh), partner
+	// tokens for third-party OAuth clients (aud=partner), free tickets
+	// (aud=aiin-billing-free) and bifrost gateway sessions — none of them is
+	// consent to use fa-network as the user (security review finding #2).
+	if claims.Type != "" {
+		return nil, invalid("token type %q is not an access token", claims.Type)
+	}
+	if len(claims.Audience) > 0 {
+		return nil, invalid("audience-scoped token used as access")
+	}
+	if claims.ExpiresAt == nil {
+		return nil, invalid("missing exp claim")
+	}
 	if !a.issuerOK(claims.Issuer) {
 		return nil, invalid("issuer mismatch %q", claims.Issuer)
 	}
@@ -78,7 +92,7 @@ func (a *AINativeProvider) Validate(ctx context.Context, token string) (*Princip
 // accepted for legacy tokens (the issuer itself does the same).
 func (a *AINativeProvider) issuerOK(iss string) bool {
 	if iss == "" {
-		return true
+		return false // every IstiN/auth access token carries iss
 	}
 	for _, want := range a.issuers {
 		if iss == want {
