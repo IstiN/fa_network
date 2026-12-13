@@ -381,19 +381,7 @@ func (e *DeviceExposure) DropDevice(deviceID string) {
 	delete(e.byDevice, deviceID)
 }
 
-// SessionTitle returns the published session title of a device's
-// session ('' when the session or title is unknown) — the human label
-// behind a device-session DM conversation.
-func (e *DeviceExposure) SessionTitle(deviceID, sessionID string) string {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	if st, ok := e.byDevice[deviceID]; ok {
-		if ses, ok := st.sessions[sessionID]; ok {
-			return ses.Title
-		}
-	}
-	return ""
-}
+
 
 // StateOf reports the current machine state without mutating anything
 // (rename fanout reuses the live state).

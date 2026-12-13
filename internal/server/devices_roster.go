@@ -25,6 +25,52 @@ type rosterPatch struct {
 	Sessions []deviceSessionWire `json:"sessions"`
 }
 
+// getDeviceRoster implements GET /api/devices/{deviceId}/roster — the
+// SERVER-TRUTH projection of a device's rows (all networks). The
+// connector diffs its local catalog against THIS (not against its own
+// last-sent state), so a fresh in-memory projection after a server
+// restart still receives every unchanged row. Auth: the device's own
+// token or the owner's JWT; revoked devices read as 404.
+func (s *Server) getDeviceRoster(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("deviceId")
+	device := s.ownDevice(w, r, deviceID)
+	if device == nil {
+		return
+	}
+	agents, sessions := s.deviceExposure.Projection(deviceID)
+	out := map[string]any{"agents": agents, "sessions": sessions}
+	if agents == nil {
+		out["agents"] = []deviceAgentWire{}
+	}
+	if sessions == nil {
+		out["sessions"] = []deviceSessionWire{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ownDevice resolves the caller's authority over one device: its own
+// device token (self only) or the owner's ai-native JWT. Revoked and
+// foreign devices read as 404 (no existence oracle).
+func (s *Server) ownDevice(w http.ResponseWriter, r *http.Request, deviceID string) *model.Device {
+	if device := s.deviceByToken(r.Context(), bearerToken(r)); device != nil {
+		if device.ID != deviceID {
+			writeError(w, http.StatusForbidden, CodeForbiddenClass, "device token reads only itself")
+			return nil
+		}
+		return device
+	}
+	principal := s.requireAuthed(w, r)
+	if principal == nil {
+		return nil
+	}
+	device, err := s.st.Device(r.Context(), deviceID)
+	if err != nil || device.UserID != principal.UserID || device.RevokedAt != nil {
+		writeError(w, http.StatusNotFound, CodeNotFound, "no such device")
+		return nil
+	}
+	return device
+}
+
 // patchDeviceRoster implements PATCH /api/devices/{deviceId}/roster:
 // exposure flags + dmPub per agent + exposed session leases. Auth: the
 // device's own deviceToken or the owner's JWT.

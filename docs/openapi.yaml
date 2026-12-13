@@ -1018,6 +1018,36 @@ paths:
           $ref: '#/components/responses/NotFound'
 
   /api/devices/{deviceId}/roster:
+    get:
+      tags: [devices]
+      summary: Read the device's server-side roster projection (diff truth)
+      description: |
+        Returns the SERVER-TRUTH projection rows of one device across
+        all networks: `{agents: [...], sessions: [...]}` (the exact
+        shapes the PATCH accepts). Connectors diff their local catalog
+        against THIS response — not against their own last-sent state —
+        so a fresh in-memory projection (server restart / new revision)
+        still receives every row the daemon considers unchanged. Auth:
+        the device's own token or the owner's ai-native JWT (revoked
+        devices read as 404; a token may read only itself).
+      security:
+        - authJwt: []
+        - deviceToken: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current projection rows (empty arrays when nothing is projected).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: A device token tried to read another device.
+        '404':
+          $ref: '#/components/responses/NotFound'
     patch:
       tags: [devices]
       summary: Patch the device's roster projection (exposure flags + dmPub)
