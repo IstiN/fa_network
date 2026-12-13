@@ -69,11 +69,27 @@ func newHolderID() string {
 
 // wireRelayLease enforces one live hub session per relay identity: the
 // newest instance owns it (Postgres lease), superseded instances park
-// instead of evicting. A no-op for stores/clients that can't take part.
+// instead of evicting. A no-op only for stores that can't take part.
+//
+// A hub client without standby support (the offline stub used when
+// FA_NETWORK_DAP_URL is unset) still claims and heartbeats the lease: a
+// freshly booted stub revision (e.g. a frozen Cloud Run during a cutover)
+// must take the lease from an older dap-connected instance on the same DB
+// so that instance parks and lets go of the hub identity.
 func wireRelayLease(st any, hubClient any) {
 	l, okL := st.(relayLeaser)
-	c, okC := hubClient.(standbyer)
-	if okL && okC {
-		superviseRelayLease(context.Background(), l, c, time.Now().UnixMilli(), leaseInterval, leaseTTL)
+	if !okL {
+		return
 	}
+	c, okC := hubClient.(standbyer)
+	if !okC {
+		c = offlineStandby{}
+	}
+	superviseRelayLease(context.Background(), l, c, time.Now().UnixMilli(), leaseInterval, leaseTTL)
 }
+
+// offlineStandby lets a client with no hub connection hold the lease;
+// parking it is a no-op because it never dials.
+type offlineStandby struct{}
+
+func (offlineStandby) SetStandby(bool) {}
