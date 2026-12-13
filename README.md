@@ -159,7 +159,18 @@ Agent Skills standard skill (frontmatter + full connection guide) and
 the binary, so `https://network.fa1.dev/` is self-describing for both
 humans and agents.
 
-## Deploy (Google Cloud Run)
+## Deploy (moved off Google Cloud Run)
+
+> **Since 2026-12-13 fa_network runs on the aiin.by server, not on Cloud Run.**
+> The Cloud Run service and its Cloud SQL database were deleted;
+> network.fa1.dev points at 185.47.152.56. Deploy it with the
+> "Deploy fa-network (ActiveCloud)" workflow in IstiN/aiin
+> (see deploy/fa-network/README.md there). [deploy.yml](.github/workflows/deploy.yml)
+> is manual-only and runs the quality gates, nothing else.
+>
+> The section below is kept only as history of the old Cloud Run setup.
+
+### (historical) Google Cloud Run setup
 
 Automated: pushing to `main` (or manual **Run workflow**) triggers
 [.github/workflows/deploy.yml](.github/workflows/deploy.yml) — quality

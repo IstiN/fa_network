@@ -1,18 +1,19 @@
-# Deploys fa_network to Google Cloud Run.
-# Principles mirror IstiN/auth: every value is an env var documented in
-# .env.example; nothing secret lives in this file or the repo.
+# fa_network no longer deploys to Google Cloud Run.
 #
-# One-time repo setup (Settings → Secrets and variables → Actions):
-#   Variables: GCP_PROJECT_ID, GCP_REGION, CLOUD_RUN_SERVICE
-#   Secrets:   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT
-# One-time GCP setup (README §Deploy): WIF pool/provider + Secret Manager
-# entries — fill real values there later, no code change needed.
+# Since 2026-12-13 the service runs on the aiin.by server (ActiveCloud),
+# network.fa1.dev -> 185.47.152.56, deployed by the "Deploy fa-network
+# (ActiveCloud)" workflow in IstiN/aiin (deploy/fa-network/). The Cloud Run
+# service and its Cloud SQL database were deleted, so a push to main must NOT
+# try to recreate them: this workflow is manual-only and just runs the
+# quality gates. (Its name stays "deploy" because integration.yml listens to it.)
+#
+# To roll out a new build: run "Deploy fa-network (ActiveCloud)" in IstiN/aiin
+# with ref=<commit or main> (or send a repository_dispatch of type
+# deploy-fa-network to IstiN/aiin from a token that has access to that repo).
 
 name: deploy
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -21,7 +22,7 @@ concurrency:
 
 jobs:
   quality:
-    name: Quality gates (deploy blocker)
+    name: Quality gates (Cloud Run deploy removed - see header)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -33,44 +34,3 @@ jobs:
           cache: true
       - run: go build ./... && go vet ./...
       - run: go test ./...
-
-  deploy:
-    name: Cloud Run
-    needs: quality
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write # Workload Identity Federation
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-
-      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
-
-      - name: Deploy
-        run: |
-          gcloud run deploy "${{ vars.CLOUD_RUN_SERVICE }}" \
-            --source . \
-            --project "${{ vars.GCP_PROJECT_ID }}" \
-            --region "${{ vars.GCP_REGION }}" \
-            --port 8080 \
-            --timeout=3600 \
-            --cpu 1 --memory 512Mi \
-            --no-cpu-throttling \
-            --min-instances 0 --max-instances 1 \
-            --concurrency 100 \
-            --add-cloudsql-instances ai-native-478811:us-central1:learn-ai-db \
-            --allow-unauthenticated \
-            --set-env-vars FA_NETWORK_AUTH_PROVIDER=ai-native,FA_NETWORK_AUTH_BASE_URL=https://ai-native.cloud,FA_NETWORK_RETENTION_INACTIVITY_DAYS=30,FA_NETWORK_DAP_URL=wss://hub.fa1.dev/ws,FA_GITHUB_APP_ID=5459154 \
-            --set-secrets FA_NETWORK_DATABASE_URL=fa-network-database-url:latest,FA_NETWORK_WEBHOOK_SECRET=fa-network-webhook-secret:latest,FA_NETWORK_AUTH_AINATIVE_SECRET=fa-network-ai-native-secret:latest,FA_NETWORK_DAP_SECRET=dap-hub-master-secret:latest,FA_NETWORK_DAP_IDENTITY_SEED=fa-network-dap-identity-seed:latest,FA_GITHUB_APP_PRIVATE_KEY=fa-github-app-private-key:latest,FA_NETWORK_DAP_ADMIN_TOKEN=fa-network-dap-admin-token:latest
-
-      - name: Service URL
-        run: |
-          gcloud run services describe "${{ vars.CLOUD_RUN_SERVICE }}" \
-            --project "${{ vars.GCP_PROJECT_ID }}" \
-            --region "${{ vars.GCP_REGION }}" \
-            --format 'value(status.url)'
