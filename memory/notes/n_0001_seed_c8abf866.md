@@ -1,6 +1,6 @@
 # fa_network — project seed
 
-- What: Go REST+WS edge (`IstiN/fa_network`, Cloud Run) bridging people
+- What: Go REST+WS edge (`IstiN/fa_network`, on the aiin.by server since 2026-12-13) bridging people
   (fa1.dev/network web embed, Fa macOS/iOS app embed) to dap's
   E2E-encrypted channels. Parent card flutter_agent_harness#913; build
   spec fa_network#1; `docs/openapi.yaml` = source of truth for the API.
