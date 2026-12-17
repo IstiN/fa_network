@@ -3,6 +3,7 @@ package server
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
@@ -56,4 +57,24 @@ func clientIP(r *http.Request) string {
 		}
 	}
 	return host
+}
+
+// limitKey groups IPv6 clients by their /64 for lockouts (#331): one device
+// can rotate addresses inside its /64 per request, which would otherwise reset
+// the join-password failure counter. IPv4 (and IPv4-mapped) addresses are
+// returned unchanged; unparsable input is returned as-is.
+func limitKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	pfx, err := addr.WithZone("").Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return pfx.String()
 }

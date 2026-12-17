@@ -139,7 +139,7 @@ func (s *Server) joinNetwork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, CodeNotFound, "unknown network")
 		return
 	}
-	failKey := clientIP(r) + "|" + network.ID
+	failKey := limitKey(clientIP(r)) + "|" + network.ID // IPv6 grouped by /64 (#331)
 	if blocked, retry := s.failures.Blocked(failKey, 5); blocked {
 		writeErrorRetry(w, http.StatusTooManyRequests, CodeThrottled, "too many failed attempts", retry)
 		return
